@@ -1,7 +1,7 @@
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     io,
-    rc::Rc,
+    rc::{Rc, Weak},
     time::{Duration, Instant},
 };
 
@@ -9,14 +9,15 @@ use dpi::PhysicalSize;
 use servo::{
     Code, DeviceIntPoint, DeviceIntRect, DevicePoint, InputEvent, Key, KeyState, KeyboardEvent,
     LoadStatus, Location, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent,
-    MouseLeftViewportEvent, MouseMoveEvent, NamedKey, RenderingContext, ServoBuilder,
-    SoftwareRenderingContext, WebView, WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent,
-    WheelMode,
+    MouseLeftViewportEvent, MouseMoveEvent, NamedKey, ServoBuilder, SoftwareRenderingContext,
+    WebView, WebViewBuilder, WebViewDelegate, WebViewId, WheelDelta, WheelEvent, WheelMode,
 };
-use slint::{Image, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode};
+use slint::{
+    Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel,
+};
 
 slint::slint! {
-    import { Button, LineEdit } from "std-widgets.slint";
+    import { Button, LineEdit, ScrollView } from "std-widgets.slint";
     export component Preview inherits Window {
         title: root.loading ? "ROUTE Browser — Loading…" : "ROUTE Browser — Servo preview";
         preferred-width: 640px;
@@ -27,6 +28,16 @@ slint::slint! {
         out property <length> page-height: page-area.height;
         in property <image> frame;
         in property <bool> loading: true;
+        in property <[string]> tab-labels;
+        in property <int> active-tab;
+        out property <bool> page-focused: page-focus-scope.has-focus;
+        callback new-tab();
+        callback close-tab();
+        callback select-tab(int);
+        public function focus-address() {
+            address-field.focus();
+            address-field.select-all();
+        }
         in-out property <string> address;
         in-out property <string> navigation-error;
         in property <bool> can-go-back;
@@ -43,6 +54,15 @@ slint::slint! {
         callback page-key(KeyEvent, bool);
 
         init => { address-field.focus(); }
+        changed active-tab => {
+            let item-x = root.active-tab * 144px;
+            let scroll-x = -strip.viewport-x;
+            if item-x < scroll-x {
+                strip.viewport-x = -item-x;
+            } else if item-x + 140px > scroll-x + strip.visible-width {
+                strip.viewport-x = min(0px, strip.visible-width - item-x - 140px);
+            }
+        }
 
         FocusScope {
             focus-on-click: false;
@@ -54,9 +74,16 @@ slint::slint! {
                 if event.modifiers.control && !event.modifiers.alt {
                     if event.text == "l" {
                         if trigger {
-                            address-field.focus();
-                            address-field.select-all();
+                            root.focus-address();
                         }
+                        return accept;
+                    }
+                    if event.text == "t" {
+                        if trigger { root.new-tab(); }
+                        return accept;
+                    }
+                    if event.text == "w" {
+                        if trigger { root.close-tab(); }
                         return accept;
                     }
                     if event.text == "r" {
@@ -84,6 +111,34 @@ slint::slint! {
             capture-key-released(event) => { self.navigation-shortcut(event, false) }
 
             VerticalLayout {
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 6px;
+                    strip := ScrollView {
+                        height: 50px;
+                        vertical-stretch: 0;
+                        vertical-scrollbar-policy: always-off;
+                        viewport-width: max(self.visible-width, root.tab-labels.length * 144px);
+                        viewport-height: self.visible-height;
+                        for label[index] in root.tab-labels: Button {
+                            x: index * 144px;
+                            y: 1px;
+                            width: 140px;
+                            text: label;
+                            primary: index == root.active-tab;
+                            clicked => { root.select-tab(index); }
+                        }
+                    }
+                    Button {
+                        text: "New tab";
+                        clicked => { root.new-tab(); }
+                    }
+                    Button {
+                        text: "Close tab";
+                        clicked => { root.close-tab(); }
+                    }
+                }
                 HorizontalLayout {
                     padding: 8px;
                     spacing: 8px;
@@ -187,7 +242,94 @@ slint::slint! {
     }
 }
 
+#[derive(Default)]
+struct Tabs {
+    views: Vec<WebView>,
+    active: usize,
+}
+
+impl Tabs {
+    fn active(&self) -> Option<WebView> {
+        self.views.get(self.active).cloned()
+    }
+}
+
+type SharedTabs = Rc<RefCell<Tabs>>;
+
+fn update_tab_strip(preview: &Preview, tabs: &Tabs) {
+    let labels: Vec<SharedString> = tabs
+        .views
+        .iter()
+        .map(|view| {
+            let url = view.url();
+            url.as_ref().and_then(url::Url::host_str).map_or_else(
+                || "New tab".into(),
+                |host| host.chars().take(17).collect::<String>().into(),
+            )
+        })
+        .collect();
+    if !preview.get_tab_labels().iter().eq(labels.iter().cloned()) {
+        preview.set_tab_labels(ModelRc::new(VecModel::from(labels)));
+    }
+    preview.set_active_tab(tabs.active as i32);
+}
+
+fn is_loading(status: LoadStatus) -> bool {
+    matches!(status, LoadStatus::Started | LoadStatus::HeadParsed)
+}
+
+fn update_address(preview: &Preview, url: Option<&url::Url>) {
+    let address = url
+        .filter(|url| web_address(url.as_str()).is_some())
+        .map_or("", url::Url::as_str);
+    preview.set_address(address.into());
+    preview.set_navigation_error("".into());
+}
+
+fn build_tab(
+    servo: &servo::Servo,
+    ready: Rc<FrameReady>,
+) -> Result<WebView, Box<dyn std::error::Error>> {
+    let context = Rc::new(
+        SoftwareRenderingContext::new(PhysicalSize::new(1, 1))
+            .map_err(|error| io::Error::other(format!("{error:?}")))?,
+    );
+    let view = WebViewBuilder::new(servo, context)
+        .url(url::Url::parse(START_PAGE)?)
+        .delegate(ready)
+        .build();
+    Ok(view)
+}
+
+fn show_active(
+    preview: &Preview,
+    tabs: &SharedTabs,
+    ready: &FrameReady,
+    previous: Option<WebView>,
+) {
+    let Some(next) = tabs.borrow().active() else {
+        return;
+    };
+    ready.active.set(Some(next.id()));
+    if let Some(previous) = previous.filter(|view| view.id() != next.id()) {
+        previous.set_focused(false);
+        previous.hide();
+    }
+    preview.set_frame(Image::default());
+    next.show();
+    next.set_focused(preview.get_page_focused());
+    update_address(preview, next.url().as_ref());
+    preview.set_loading(is_loading(next.load_status()));
+    preview.set_can_go_back(next.can_go_back());
+    preview.set_can_go_forward(next.can_go_forward());
+    update_tab_strip(preview, &tabs.borrow());
+    ready.dirty.set(true);
+}
+
 struct FrameReady {
+    active: Cell<Option<WebViewId>>,
+    tabs: Weak<RefCell<Tabs>>,
+    tabs_smoke: bool,
     dirty: Cell<bool>,
     navigation_smoke: bool,
     smoke_reload: Cell<u8>,
@@ -199,27 +341,30 @@ struct FrameReady {
 }
 
 impl WebViewDelegate for FrameReady {
-    fn notify_url_changed(&self, _: WebView, url: url::Url) {
-        if let Some(preview) = self.preview.upgrade() {
-            let address = if web_address(url.as_str()).is_some() {
-                url.as_str()
-            } else {
-                ""
-            };
-            preview.set_address(address.into());
-            preview.set_navigation_error("".into());
+    fn notify_url_changed(&self, view: WebView, url: url::Url) {
+        if let (Some(preview), Some(tabs)) = (self.preview.upgrade(), self.tabs.upgrade()) {
+            if self.active.get() == Some(view.id()) {
+                update_address(&preview, Some(&url));
+            }
+            update_tab_strip(&preview, &tabs.borrow());
         }
     }
 
     fn notify_history_changed(&self, webview: WebView, _: Vec<url::Url>, _: usize) {
+        if self.active.get() != Some(webview.id()) {
+            return;
+        }
         if let Some(preview) = self.preview.upgrade() {
             preview.set_can_go_back(webview.can_go_back());
             preview.set_can_go_forward(webview.can_go_forward());
         }
     }
 
-    fn notify_load_status_changed(&self, _: WebView, status: LoadStatus) {
-        let loading = matches!(status, LoadStatus::Started | LoadStatus::HeadParsed);
+    fn notify_load_status_changed(&self, view: WebView, status: LoadStatus) {
+        if self.active.get() != Some(view.id()) {
+            return;
+        }
+        let loading = is_loading(status);
         if let Some(preview) = self.preview.upgrade() {
             preview.set_loading(loading);
         }
@@ -235,9 +380,11 @@ impl WebViewDelegate for FrameReady {
         let request = load.request();
         if self.navigation_smoke
             && request.is_for_main_frame
-            && request.url.as_str() == SMOKE_ADDRESS
+            && (request.url.as_str() == SMOKE_ADDRESS
+                || self.tabs_smoke && request.url.as_str() == SECOND_TAB_ADDRESS)
         {
-            let url = url::Url::parse(SMOKE_ADDRESS).expect("constant test URL");
+            let url = url::Url::parse(request.url.as_str()).expect("constant test URL");
+            let second_tab = url.as_str() == SECOND_TAB_ADDRESS;
             let mut headers = http::HeaderMap::new();
             headers.insert(
                 http::header::CONTENT_TYPE,
@@ -260,9 +407,9 @@ impl WebViewDelegate for FrameReady {
                 intercepted.finish();
                 return;
             }
-            let color = match self.smoke_reload.get() {
-                1 => "orange",
-                2 => "purple",
+            let color = match (second_tab, self.smoke_reload.get()) {
+                (true, _) | (false, 1) => "orange",
+                (false, 2) => "purple",
                 _ => "green",
             };
             let html =
@@ -271,8 +418,10 @@ impl WebViewDelegate for FrameReady {
             intercepted.finish();
         }
     }
-    fn notify_new_frame_ready(&self, _: WebView) {
-        self.dirty.set(true);
+    fn notify_new_frame_ready(&self, view: WebView) {
+        if self.active.get() == Some(view.id()) {
+            self.dirty.set(true);
+        }
     }
 }
 
@@ -284,6 +433,11 @@ enum SmokeStep {
     Forward,
     Reload,
     FunctionReload,
+    NewTab,
+    SecondTab,
+    FirstTab,
+    CloseTab,
+    RemainingTab,
     Click,
     Scroll,
     Type,
@@ -362,11 +516,18 @@ fn servo_key(text: &str) -> Option<Key> {
     })
 }
 
-fn connect_page_keyboard(preview: &Preview, webview: &WebView) {
-    let focus_view = webview.clone();
-    preview.on_page_focus(move |focused| focus_view.set_focused(focused));
-    let keyboard_view = webview.clone();
+fn connect_page_keyboard(preview: &Preview, tabs: &SharedTabs) {
+    let focus_tabs = tabs.clone();
+    preview.on_page_focus(move |focused| {
+        if let Some(view) = focus_tabs.borrow().active() {
+            view.set_focused(focused);
+        }
+    });
+    let keyboard_tabs = tabs.clone();
     preview.on_page_key(move |event, pressed| {
+        let Some(keyboard_view) = keyboard_tabs.borrow().active() else {
+            return;
+        };
         let Some(key) = servo_key(event.text.as_str()) else {
             return;
         };
@@ -445,15 +606,21 @@ fn page_point(size: PhysicalSize<u32>, x: f32, y: f32) -> DevicePoint {
     DevicePoint::new(x * size.width as f32, y * size.height as f32)
 }
 
-fn connect_page_pointer(preview: &Preview, webview: &WebView) {
-    let move_view = webview.clone();
+fn connect_page_pointer(preview: &Preview, tabs: &SharedTabs) {
+    let move_tabs = tabs.clone();
     preview.on_page_move(move |x, y| {
+        let Some(move_view) = move_tabs.borrow().active() else {
+            return;
+        };
         move_view.notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(
             page_point(move_view.rendering_context().size(), x, y).into(),
         )));
     });
-    let button_view = webview.clone();
+    let button_tabs = tabs.clone();
     preview.on_page_button(move |x, y, down| {
+        let Some(button_view) = button_tabs.borrow().active() else {
+            return;
+        };
         let action = if down {
             MouseButtonAction::Down
         } else {
@@ -465,14 +632,20 @@ fn connect_page_pointer(preview: &Preview, webview: &WebView) {
             page_point(button_view.rendering_context().size(), x, y).into(),
         )));
     });
-    let leave_view = webview.clone();
+    let leave_tabs = tabs.clone();
     preview.on_page_leave(move || {
+        let Some(leave_view) = leave_tabs.borrow().active() else {
+            return;
+        };
         leave_view.notify_input_event(InputEvent::MouseLeftViewport(MouseLeftViewportEvent {
             focus_moving_to_another_iframe: false,
         }));
     });
-    let wheel_view = webview.clone();
+    let wheel_tabs = tabs.clone();
     preview.on_page_wheel(move |x, y, dx, dy| {
+        let Some(wheel_view) = wheel_tabs.borrow().active() else {
+            return;
+        };
         let size = wheel_view.rendering_context().size();
         wheel_view.notify_input_event(InputEvent::Wheel(WheelEvent::new(
             WheelDelta {
@@ -486,6 +659,7 @@ fn connect_page_pointer(preview: &Preview, webview: &WebView) {
     });
 }
 
+const SECOND_TAB_ADDRESS: &str = "https://other.invalid/smoke";
 const SMOKE_ADDRESS: &str = "https://route.invalid/smoke";
 const START_PAGE: &str = "data:text/html,<body%20style='background:navy;color:white'><h1>Servo%20rendered%20this%20page</h1></body>";
 
@@ -503,14 +677,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pointer_smoke = argument.as_deref() == Some("--smoke-pointer");
     let keyboard_smoke = argument.as_deref() == Some("--smoke-keyboard");
     let resize_smoke = argument.as_deref() == Some("--smoke-resize");
+    let tabs_smoke = argument.as_deref() == Some("--smoke-tabs");
     let navigation_smoke = pointer_smoke
         || keyboard_smoke
         || resize_smoke
+        || tabs_smoke
         || argument.as_deref() == Some("--smoke-navigation");
     let smoke = match argument.as_deref() {
         Some(
             "--smoke" | "--smoke-navigation" | "--smoke-pointer" | "--smoke-keyboard"
-            | "--smoke-resize",
+            | "--smoke-resize" | "--smoke-tabs",
         ) => true,
         None => false,
         Some(_) => return Err(io::Error::other("Unrecognized argument").into()),
@@ -519,13 +695,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let frame_seen = received_frame.clone();
     let deadline = Instant::now() + Duration::from_secs(30);
     let preview = Preview::new()?;
-    let size = PhysicalSize::new(1, 1);
-    let context = Rc::new(
-        SoftwareRenderingContext::new(size)
-            .map_err(|error| io::Error::other(format!("{error:?}")))?,
-    );
+    let tabs = SharedTabs::default();
     let servo = ServoBuilder::default().build();
     let ready = Rc::new(FrameReady {
+        active: Cell::new(None),
+        tabs: Rc::downgrade(&tabs),
+        tabs_smoke,
         dirty: Cell::new(false),
         navigation_smoke,
         smoke_reload: Cell::new(0),
@@ -535,15 +710,80 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         resize_smoke,
         preview: preview.as_weak(),
     });
-    let webview = WebViewBuilder::new(&servo, context.clone())
-        .url(url::Url::parse(START_PAGE)?)
-        .delegate(ready.clone())
-        .build();
-    webview.show();
-    connect_page_pointer(&preview, &webview);
-    connect_page_keyboard(&preview, &webview);
+    let first_tab = build_tab(&servo, ready.clone())?;
+    tabs.borrow_mut().views.push(first_tab);
+    show_active(&preview, &tabs, &ready, None);
+    connect_page_pointer(&preview, &tabs);
+    connect_page_keyboard(&preview, &tabs);
 
-    let navigation_view = webview.clone();
+    let new_tab_servo = servo.clone();
+    let new_tab_tabs = tabs.clone();
+    let new_tab_ready = ready.clone();
+    let new_tab_window = preview.as_weak();
+    preview.on_new_tab(move || {
+        let Some(window) = new_tab_window.upgrade() else {
+            return;
+        };
+        let view = match build_tab(&new_tab_servo, new_tab_ready.clone()) {
+            Ok(view) => view,
+            Err(error) => {
+                window.set_navigation_error(format!("Could not open tab: {error}").into());
+                return;
+            }
+        };
+        let previous = {
+            let mut tabs = new_tab_tabs.borrow_mut();
+            let previous = tabs.active();
+            tabs.views.push(view);
+            tabs.active = tabs.views.len() - 1;
+            previous
+        };
+        show_active(&window, &new_tab_tabs, &new_tab_ready, previous);
+        window.invoke_focus_address();
+    });
+
+    let select_tabs = tabs.clone();
+    let select_ready = ready.clone();
+    let select_window = preview.as_weak();
+    preview.on_select_tab(move |index| {
+        let Some(window) = select_window.upgrade() else {
+            return;
+        };
+        let previous = {
+            let mut tabs = select_tabs.borrow_mut();
+            let index = index as usize;
+            if index >= tabs.views.len() || index == tabs.active {
+                return;
+            }
+            let previous = tabs.active();
+            tabs.active = index;
+            previous
+        };
+        show_active(&window, &select_tabs, &select_ready, previous);
+    });
+
+    let close_tabs = tabs.clone();
+    let close_ready = ready.clone();
+    let close_window = preview.as_weak();
+    preview.on_close_tab(move || {
+        let Some(window) = close_window.upgrade() else {
+            return;
+        };
+        let removed = {
+            let mut tabs = close_tabs.borrow_mut();
+            if tabs.views.len() <= 1 {
+                let _ = slint::quit_event_loop();
+                return;
+            }
+            let index = tabs.active;
+            let removed = tabs.views.remove(index);
+            tabs.active = index.min(tabs.views.len() - 1);
+            removed
+        };
+        show_active(&window, &close_tabs, &close_ready, Some(removed));
+    });
+
+    let navigation_tabs = tabs.clone();
     let navigation_window = preview.as_weak();
     preview.on_navigate(move |address| {
         let Some(window) = navigation_window.upgrade() else {
@@ -554,23 +794,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return;
         };
         window.set_navigation_error("".into());
-        navigation_view.load(url);
+        if let Some(view) = navigation_tabs.borrow().active() {
+            view.load(url);
+        }
     });
 
-    let back_view = webview.clone();
+    let back_tabs = tabs.clone();
     preview.on_go_back(move || {
-        if back_view.can_go_back() {
-            back_view.go_back(1);
+        if let Some(view) = back_tabs.borrow().active().filter(WebView::can_go_back) {
+            view.go_back(1);
         }
     });
-    let forward_view = webview.clone();
+    let forward_tabs = tabs.clone();
     preview.on_go_forward(move || {
-        if forward_view.can_go_forward() {
-            forward_view.go_forward(1);
+        if let Some(view) = forward_tabs
+            .borrow()
+            .active()
+            .filter(WebView::can_go_forward)
+        {
+            view.go_forward(1);
         }
     });
-    let reload_view = webview.clone();
-    preview.on_reload(move || reload_view.reload());
+    let reload_tabs = tabs.clone();
+    preview.on_reload(move || {
+        if let Some(view) = reload_tabs.borrow().active() {
+            view.reload();
+        }
+    });
 
     let mut smoke_step = SmokeStep::Start;
 
@@ -586,6 +836,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let Some(preview) = window.upgrade() else {
             return;
         };
+        let Some(webview) = tabs.borrow().active() else {
+            return;
+        };
+        let context = webview.rendering_context();
         let viewport = viewport(
             preview.get_page_width(),
             preview.get_page_height(),
@@ -639,6 +893,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     SmokeStep::Destination
                 }
                 SmokeStep::Start if start_page => SmokeStep::Complete,
+                SmokeStep::Destination if destination && tabs_smoke && back => {
+                    smoke_chord(&preview, slint::platform::Key::Control, "t".into());
+                    SmokeStep::NewTab
+                }
+                SmokeStep::NewTab if start_page && !back && preview.get_active_tab() == 1 => {
+                    preview.invoke_navigate(SECOND_TAB_ADDRESS.into());
+                    SmokeStep::SecondTab
+                }
+                SmokeStep::SecondTab
+                    if pixel == Some([255, 165, 0, 255])
+                        && address == SECOND_TAB_ADDRESS
+                        && back =>
+                {
+                    smoke_click(&preview, slint::LogicalPosition::new(72., 16.));
+                    SmokeStep::FirstTab
+                }
+                SmokeStep::FirstTab if destination && back && preview.get_active_tab() == 0 => {
+                    smoke_click(&preview, slint::LogicalPosition::new(216., 16.));
+                    SmokeStep::CloseTab
+                }
+                SmokeStep::CloseTab
+                    if pixel == Some([255, 165, 0, 255]) && address == SECOND_TAB_ADDRESS =>
+                {
+                    smoke_chord(&preview, slint::platform::Key::Control, "w".into());
+                    SmokeStep::RemainingTab
+                }
+                SmokeStep::RemainingTab
+                    if destination && back && tabs.borrow().views.len() == 1 =>
+                {
+                    SmokeStep::Complete
+                }
                 SmokeStep::Destination if destination && resize_smoke => {
                     preview
                         .window()
