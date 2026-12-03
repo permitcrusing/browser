@@ -185,8 +185,8 @@ def main(exe, openssl):
 
         with serve(TlsOrigin(tls)) as origin:
             https = f"https://127.0.0.1:{origin.server_port}"
-            browser(exe, https + "/https", work, ca=ca)
-            check(origin.requests == [("/https", "")], "direct HTTPS used the test CA")
+            browser(exe, f"127.0.0.1:{origin.server_port}/https", work, ca=ca)
+            check(origin.requests == [("/https", "")], "an address without a scheme used HTTPS and the test CA")
 
             with serve(ProxyServer(("127.0.0.1", 0), Proxy)) as proxy:
                 proxy.target_port = origin.server_port

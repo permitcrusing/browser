@@ -1,3 +1,4 @@
+mod address;
 mod network_smoke;
 mod profile;
 
@@ -8,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use address::web_address;
 use dpi::PhysicalSize;
 use servo::{
     Code, DeviceIntPoint, DeviceIntRect, DevicePoint, InputEvent, Key, KeyState, KeyboardEvent,
@@ -162,7 +164,7 @@ slint::slint! {
                     address-field := LineEdit {
                         horizontal-stretch: 1;
                         text <=> root.address;
-                        placeholder-text: "https://example.com";
+                        placeholder-text: "example.com";
                         accepted => { root.navigate(self.text); }
                     }
                     Button {
@@ -667,15 +669,6 @@ const SECOND_TAB_ADDRESS: &str = "https://other.invalid/smoke";
 const SMOKE_ADDRESS: &str = "https://route.invalid/smoke";
 const START_PAGE: &str = "data:text/html,<body%20style='background:navy;color:white'><h1>Servo%20rendered%20this%20page</h1></body>";
 
-fn web_address(input: &str) -> Option<url::Url> {
-    let url = url::Url::parse(input.trim()).ok()?;
-    (matches!(url.scheme(), "http" | "https")
-        && url.has_host()
-        && url.username().is_empty()
-        && url.password().is_none())
-    .then_some(url)
-}
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let argument = args.next();
@@ -837,7 +830,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return;
         };
         let Some(url) = web_address(address.as_str()) else {
-            window.set_navigation_error("Enter a full HTTP or HTTPS address.".into());
+            window.set_navigation_error("Enter a domain or an HTTP(S) address.".into());
             return;
         };
         window.set_navigation_error("".into());
@@ -938,7 +931,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 SmokeStep::Start if start_page && network_smoke.is_some() => {
                     let test = network_smoke.as_ref().expect("checked network smoke");
                     ready.smoke_saw_loading.set(false);
-                    preview.invoke_navigate(test.url.as_str().into());
+                    preview.invoke_navigate(test.input.as_str().into());
                     SmokeStep::Network
                 }
                 SmokeStep::Network if ready.smoke_saw_loading.get() && !preview.get_loading() => {
@@ -953,7 +946,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     SmokeStep::Complete
                 }
                 SmokeStep::Start if start_page && navigation_smoke => {
-                    preview.invoke_navigate(SMOKE_ADDRESS.into());
+                    preview.invoke_navigate("route.invalid/smoke".into());
                     SmokeStep::Destination
                 }
                 SmokeStep::Start if start_page => SmokeStep::Complete,
@@ -1119,7 +1112,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{viewport, web_address};
+    use super::viewport;
     use dpi::PhysicalSize;
 
     #[test]
@@ -1133,26 +1126,5 @@ mod tests {
             Some((PhysicalSize::new(4096, 2048), 1.))
         );
         assert!(viewport(0., 360., 1.).is_none());
-    }
-
-    #[test]
-    fn accepts_http_and_https_addresses() {
-        let url = web_address("  https://example.com/a  ").unwrap();
-        assert_eq!(url.as_str(), "https://example.com/a");
-        assert!(web_address("http://127.0.0.1:8080/").is_some());
-    }
-
-    #[test]
-    fn rejects_non_web_addresses_and_credentials() {
-        for input in [
-            "",
-            "example.com",
-            "file:///test",
-            "javascript:alert(1)",
-            "data:text/html,test",
-            "https://user:password@example.com/",
-        ] {
-            assert!(web_address(input).is_none(), "{input}");
-        }
     }
 }
