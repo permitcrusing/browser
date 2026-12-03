@@ -7,8 +7,10 @@ use std::{
 
 use dpi::PhysicalSize;
 use servo::{
-    DeviceIntPoint, DeviceIntRect, RenderingContext, ServoBuilder, SoftwareRenderingContext,
-    WebView, WebViewBuilder, WebViewDelegate,
+    DeviceIntPoint, DeviceIntRect, DevicePoint, InputEvent, MouseButton, MouseButtonAction,
+    MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent, RenderingContext, ServoBuilder,
+    SoftwareRenderingContext, WebView, WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent,
+    WheelMode,
 };
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode};
 
@@ -27,6 +29,10 @@ slint::slint! {
         callback go-back();
         callback go-forward();
         callback reload();
+        callback page-move(float, float);
+        callback page-button(float, float, bool);
+        callback page-leave();
+        callback page-wheel(float, float, float, float);
 
         VerticalLayout {
             HorizontalLayout {
@@ -60,10 +66,53 @@ slint::slint! {
             if root.navigation-error != "": Text {
                 text: root.navigation-error;
             }
-            Image {
+            Rectangle {
                 vertical-stretch: 1;
-                source: root.frame;
-                image-fit: contain;
+                clip: true;
+                TouchArea {
+                    width: min(parent.width, parent.height * 640 / 360);
+                    height: self.width * 360 / 640;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    enabled: self.width > 0px && self.height > 0px;
+                    property <bool> left-down;
+                    property <float> page-x: self.mouse-x / max(self.width, 1px);
+                    property <float> page-y: self.mouse-y / max(self.height, 1px);
+
+                    changed has-hover => {
+                        if !self.has-hover { root.page-leave(); }
+                    }
+                    pointer-event(event) => {
+                        if event.kind == PointerEventKind.move {
+                            root.page-move(self.page-x, self.page-y);
+                        }
+                        if event.button == PointerEventButton.left {
+                            if event.kind == PointerEventKind.down {
+                                self.left-down = true;
+                                root.page-button(self.page-x, self.page-y, true);
+                            }
+                            if event.kind == PointerEventKind.up && self.left-down {
+                                self.left-down = false;
+                                root.page-button(self.page-x, self.page-y, false);
+                            }
+                        }
+                        if event.kind == PointerEventKind.cancel && self.left-down {
+                            self.left-down = false;
+                            root.page-button(-1, -1, false);
+                        }
+                    }
+                    scroll-event(event) => {
+                        root.page-wheel(self.page-x, self.page-y,
+                            event.delta-x / max(self.width, 1px), event.delta-y / max(self.height, 1px));
+                        accept
+                    }
+                    Image {
+                        width: parent.width;
+                        height: parent.height;
+                        source: root.frame;
+                        image-fit: fill;
+                    }
+                }
             }
         }
     }
@@ -73,6 +122,7 @@ struct FrameReady {
     dirty: Cell<bool>,
     navigation_smoke: bool,
     smoke_reload: Cell<bool>,
+    pointer_smoke: bool,
     preview: slint::Weak<Preview>,
 }
 
@@ -110,6 +160,11 @@ impl WebViewDelegate for FrameReady {
             );
             let response = embedder_traits::WebResourceResponse::new(url).headers(headers);
             let mut intercepted = load.intercept(response);
+            if self.pointer_smoke {
+                intercepted.send_body_data(POINTER_PAGE.as_bytes().to_vec());
+                intercepted.finish();
+                return;
+            }
             let color = if self.smoke_reload.get() {
                 "orange"
             } else {
@@ -133,7 +188,63 @@ enum SmokeStep {
     Back,
     Forward,
     Reload,
+    Click,
+    Scroll,
     Complete,
+}
+
+const VIEW_WIDTH: u32 = 640;
+const VIEW_HEIGHT: u32 = 360;
+const POINTER_PAGE: &str = r#"<!doctype html>
+<style>
+body { margin: 0 }
+button { display: block; width: 100%; height: 100vh; background: green; border: 0 }
+section { height: 200vh; background: orange }
+</style>
+<button onclick="this.style.background = 'purple'">Pointer test</button><section></section>"#;
+
+fn page_point(x: f32, y: f32) -> DevicePoint {
+    DevicePoint::new(x * VIEW_WIDTH as f32, y * VIEW_HEIGHT as f32)
+}
+
+fn connect_page_pointer(preview: &Preview, webview: &WebView) {
+    let move_view = webview.clone();
+    preview.on_page_move(move |x, y| {
+        move_view.notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(
+            page_point(x, y).into(),
+        )));
+    });
+    let button_view = webview.clone();
+    preview.on_page_button(move |x, y, down| {
+        let action = if down {
+            MouseButtonAction::Down
+        } else {
+            MouseButtonAction::Up
+        };
+        button_view.notify_input_event(InputEvent::MouseButton(MouseButtonEvent::new(
+            action,
+            MouseButton::Primary,
+            page_point(x, y).into(),
+        )));
+    });
+    let leave_view = webview.clone();
+    preview.on_page_leave(move || {
+        leave_view.notify_input_event(InputEvent::MouseLeftViewport(MouseLeftViewportEvent {
+            focus_moving_to_another_iframe: false,
+        }));
+    });
+    let wheel_view = webview.clone();
+    preview.on_page_wheel(move |x, y, dx, dy| {
+        wheel_view.notify_input_event(InputEvent::Wheel(WheelEvent::new(
+            WheelDelta {
+                x: f64::from(dx) * f64::from(VIEW_WIDTH),
+                y: f64::from(dy) * f64::from(VIEW_HEIGHT),
+                z: 0.0,
+                mode: WheelMode::DeltaPixel,
+            },
+            page_point(x, y).into(),
+        )));
+    });
 }
 
 const SMOKE_ADDRESS: &str = "https://route.invalid/smoke";
@@ -150,9 +261,10 @@ fn web_address(input: &str) -> Option<url::Url> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let argument = std::env::args().nth(1);
-    let navigation_smoke = argument.as_deref() == Some("--smoke-navigation");
+    let pointer_smoke = argument.as_deref() == Some("--smoke-pointer");
+    let navigation_smoke = pointer_smoke || argument.as_deref() == Some("--smoke-navigation");
     let smoke = match argument.as_deref() {
-        Some("--smoke" | "--smoke-navigation") => true,
+        Some("--smoke" | "--smoke-navigation" | "--smoke-pointer") => true,
         None => false,
         Some(_) => return Err(io::Error::other("Unrecognized argument").into()),
     };
@@ -160,7 +272,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let frame_seen = received_frame.clone();
     let deadline = Instant::now() + Duration::from_secs(30);
     let preview = Preview::new()?;
-    let size = PhysicalSize::new(640, 360);
+    let size = PhysicalSize::new(VIEW_WIDTH, VIEW_HEIGHT);
     let context = Rc::new(
         SoftwareRenderingContext::new(size)
             .map_err(|error| io::Error::other(format!("{error:?}")))?,
@@ -170,6 +282,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         dirty: Cell::new(false),
         navigation_smoke,
         smoke_reload: Cell::new(false),
+        pointer_smoke,
         preview: preview.as_weak(),
     });
     let webview = WebViewBuilder::new(&servo, context.clone())
@@ -177,6 +290,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .delegate(ready.clone())
         .build();
     webview.show();
+    connect_page_pointer(&preview, &webview);
 
     let navigation_view = webview.clone();
     let navigation_window = preview.as_weak();
@@ -224,7 +338,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         webview.paint();
-        let bounds = DeviceIntRect::new(DeviceIntPoint::origin(), DeviceIntPoint::new(640, 360));
+        let bounds = DeviceIntRect::new(
+            DeviceIntPoint::origin(),
+            DeviceIntPoint::new(VIEW_WIDTH as i32, VIEW_HEIGHT as i32),
+        );
         if let (Some(preview), Some(frame)) = (window.upgrade(), context.read_to_image(bounds)) {
             let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
                 frame.as_raw(),
@@ -248,6 +365,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     SmokeStep::Destination
                 }
                 SmokeStep::Start if start_page => SmokeStep::Complete,
+                SmokeStep::Destination if destination && pointer_smoke => {
+                    use slint::platform::{PointerEventButton, WindowEvent};
+                    let position = slint::LogicalPosition::new(320., 180.);
+                    preview
+                        .window()
+                        .dispatch_event(WindowEvent::PointerMoved { position });
+                    preview
+                        .window()
+                        .dispatch_event(WindowEvent::PointerPressed {
+                            position,
+                            button: PointerEventButton::Left,
+                        });
+                    preview
+                        .window()
+                        .dispatch_event(WindowEvent::PointerReleased {
+                            position,
+                            button: PointerEventButton::Left,
+                        });
+                    SmokeStep::Click
+                }
+                SmokeStep::Click if pixel == Some([128, 0, 128, 255]) => {
+                    preview.window().dispatch_event(
+                        slint::platform::WindowEvent::PointerScrolled {
+                            position: slint::LogicalPosition::new(320., 180.),
+                            delta_x: 0.,
+                            delta_y: -720.,
+                        },
+                    );
+                    SmokeStep::Scroll
+                }
+                SmokeStep::Scroll if pixel == Some([255, 165, 0, 255]) => SmokeStep::Complete,
                 SmokeStep::Destination if destination && back && !forward => {
                     preview.invoke_go_back();
                     SmokeStep::Back
