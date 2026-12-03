@@ -21,12 +21,31 @@ slint::slint! {
         in property <image> frame;
         in-out property <string> address;
         in-out property <string> navigation-error;
+        in property <bool> can-go-back;
+        in property <bool> can-go-forward;
         callback navigate(string);
+        callback go-back();
+        callback go-forward();
+        callback reload();
 
         VerticalLayout {
             HorizontalLayout {
                 padding: 8px;
                 spacing: 8px;
+                Button {
+                    text: "Back";
+                    enabled: root.can-go-back;
+                    clicked => { root.go-back(); }
+                }
+                Button {
+                    text: "Forward";
+                    enabled: root.can-go-forward;
+                    clicked => { root.go-forward(); }
+                }
+                Button {
+                    text: "Reload";
+                    clicked => { root.reload(); }
+                }
                 LineEdit {
                     horizontal-stretch: 1;
                     text <=> root.address;
@@ -53,15 +72,27 @@ slint::slint! {
 struct FrameReady {
     dirty: Cell<bool>,
     navigation_smoke: bool,
+    smoke_reload: Cell<bool>,
     preview: slint::Weak<Preview>,
 }
 
 impl WebViewDelegate for FrameReady {
     fn notify_url_changed(&self, _: WebView, url: url::Url) {
         if let Some(preview) = self.preview.upgrade() {
-            if web_address(url.as_str()).is_some() {
-                preview.set_address(url.as_str().into());
-            }
+            let address = if web_address(url.as_str()).is_some() {
+                url.as_str()
+            } else {
+                ""
+            };
+            preview.set_address(address.into());
+            preview.set_navigation_error("".into());
+        }
+    }
+
+    fn notify_history_changed(&self, webview: WebView, _: Vec<url::Url>, _: usize) {
+        if let Some(preview) = self.preview.upgrade() {
+            preview.set_can_go_back(webview.can_go_back());
+            preview.set_can_go_forward(webview.can_go_forward());
         }
     }
 
@@ -79,15 +110,30 @@ impl WebViewDelegate for FrameReady {
             );
             let response = embedder_traits::WebResourceResponse::new(url).headers(headers);
             let mut intercepted = load.intercept(response);
-            intercepted.send_body_data(
-                b"<!doctype html><body style='background:green'>Navigation test</body>".to_vec(),
-            );
+            let color = if self.smoke_reload.get() {
+                "orange"
+            } else {
+                "green"
+            };
+            let html =
+                format!("<!doctype html><body style='background:{color}'>Navigation test</body>");
+            intercepted.send_body_data(html.into_bytes());
             intercepted.finish();
         }
     }
     fn notify_new_frame_ready(&self, _: WebView) {
         self.dirty.set(true);
     }
+}
+
+#[derive(Debug)]
+enum SmokeStep {
+    Start,
+    Destination,
+    Back,
+    Forward,
+    Reload,
+    Complete,
 }
 
 const SMOKE_ADDRESS: &str = "https://route.invalid/smoke";
@@ -110,12 +156,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => false,
         Some(_) => return Err(io::Error::other("Unrecognized argument").into()),
     };
-    let expected_pixel = if navigation_smoke {
-        [0, 128, 0, 255]
-    } else {
-        [0, 0, 128, 255]
-    };
-    let received_frame = Rc::new(Cell::new(false));
+    let received_frame = Rc::new(Cell::new(None));
     let frame_seen = received_frame.clone();
     let deadline = Instant::now() + Duration::from_secs(30);
     let preview = Preview::new()?;
@@ -128,6 +169,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ready = Rc::new(FrameReady {
         dirty: Cell::new(false),
         navigation_smoke,
+        smoke_reload: Cell::new(false),
         preview: preview.as_weak(),
     });
     let webview = WebViewBuilder::new(&servo, context.clone())
@@ -150,12 +192,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         navigation_view.load(url);
     });
 
-    let mut pending_navigation = navigation_smoke.then_some(SMOKE_ADDRESS);
+    let back_view = webview.clone();
+    preview.on_go_back(move || {
+        if back_view.can_go_back() {
+            back_view.go_back(1);
+        }
+    });
+    let forward_view = webview.clone();
+    preview.on_go_forward(move || {
+        if forward_view.can_go_forward() {
+            forward_view.go_forward(1);
+        }
+    });
+    let reload_view = webview.clone();
+    preview.on_reload(move || reload_view.reload());
+
+    let mut smoke_step = SmokeStep::Start;
 
     let timer = Timer::default();
     let window = preview.as_weak();
     timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
         if smoke && Instant::now() >= deadline {
+            eprintln!("Smoke test timed out waiting for {smoke_step:?}");
             let _ = slint::quit_event_loop();
             return;
         }
@@ -173,16 +231,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 frame.width(),
                 frame.height(),
             );
-            let expected_background = frame
-                .get_pixel_checked(630, 350)
-                .is_some_and(|pixel| pixel.0 == expected_pixel);
+            let pixel = frame.get_pixel_checked(630, 350).map(|p| p.0);
             preview.set_frame(Image::from_rgba8(buffer));
-            if let Some(address) = pending_navigation.take() {
-                preview.invoke_navigate(address.into());
+            if !smoke {
                 return;
             }
-            if smoke && expected_background && !frame_seen.replace(true) {
-                // Leave time for the Slint backend to present the assigned image.
+
+            let back = preview.get_can_go_back();
+            let forward = preview.get_can_go_forward();
+            let address = preview.get_address();
+            let start_page = pixel == Some([0, 0, 128, 255]) && address.is_empty();
+            let destination = pixel == Some([0, 128, 0, 255]) && address == SMOKE_ADDRESS;
+            smoke_step = match smoke_step {
+                SmokeStep::Start if start_page && navigation_smoke => {
+                    preview.invoke_navigate(SMOKE_ADDRESS.into());
+                    SmokeStep::Destination
+                }
+                SmokeStep::Start if start_page => SmokeStep::Complete,
+                SmokeStep::Destination if destination && back && !forward => {
+                    preview.invoke_go_back();
+                    SmokeStep::Back
+                }
+                SmokeStep::Back if start_page && !back && forward => {
+                    preview.invoke_go_forward();
+                    SmokeStep::Forward
+                }
+                SmokeStep::Forward if destination && back && !forward => {
+                    ready.smoke_reload.set(true);
+                    preview.invoke_reload();
+                    SmokeStep::Reload
+                }
+                SmokeStep::Reload
+                    if pixel == Some([255, 165, 0, 255]) && address == SMOKE_ADDRESS =>
+                {
+                    SmokeStep::Complete
+                }
+                _ => return,
+            };
+            if matches!(smoke_step, SmokeStep::Complete) {
+                frame_seen.set(Some(()));
                 Timer::single_shot(Duration::from_millis(150), || {
                     let _ = slint::quit_event_loop();
                 });
@@ -192,7 +279,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let result = preview.run();
     timer.stop();
     result?;
-    if smoke && !received_frame.get() {
+    if smoke && received_frame.get().is_none() {
         return Err(io::Error::other("Servo did not deliver the expected HTML frame").into());
     }
     Ok(())
