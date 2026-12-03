@@ -8,16 +8,17 @@ use std::{
 use dpi::PhysicalSize;
 use servo::{
     Code, DeviceIntPoint, DeviceIntRect, DevicePoint, InputEvent, Key, KeyState, KeyboardEvent,
-    Location, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseLeftViewportEvent,
-    MouseMoveEvent, NamedKey, RenderingContext, ServoBuilder, SoftwareRenderingContext, WebView,
-    WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
+    LoadStatus, Location, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent,
+    MouseLeftViewportEvent, MouseMoveEvent, NamedKey, RenderingContext, ServoBuilder,
+    SoftwareRenderingContext, WebView, WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent,
+    WheelMode,
 };
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode};
 
 slint::slint! {
     import { Button, LineEdit } from "std-widgets.slint";
     export component Preview inherits Window {
-        title: "ROUTE Browser — Servo preview";
+        title: root.loading ? "ROUTE Browser — Loading…" : "ROUTE Browser — Servo preview";
         preferred-width: 640px;
         preferred-height: 420px;
         min-width: 440px;
@@ -25,6 +26,7 @@ slint::slint! {
         out property <length> page-width: page-area.width;
         out property <length> page-height: page-area.height;
         in property <image> frame;
+        in property <bool> loading: true;
         in-out property <string> address;
         in-out property <string> navigation-error;
         in property <bool> can-go-back;
@@ -40,19 +42,46 @@ slint::slint! {
         callback page-focus(bool);
         callback page-key(KeyEvent, bool);
 
+        init => { address-field.focus(); }
+
         FocusScope {
             focus-on-click: false;
             focus-on-tab-navigation: false;
-            capture-key-pressed(event) => {
-                if event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift
-                    && !event.modifiers.meta && event.text == "l" {
-                    address-field.focus();
-                    address-field.select-all();
-                    accept
-                } else {
-                    reject
+            function navigation-shortcut(event: KeyEvent, trigger: bool) -> EventResult {
+                if event.modifiers.shift || event.modifiers.meta {
+                    return reject;
                 }
+                if event.modifiers.control && !event.modifiers.alt {
+                    if event.text == "l" {
+                        if trigger {
+                            address-field.focus();
+                            address-field.select-all();
+                        }
+                        return accept;
+                    }
+                    if event.text == "r" {
+                        if trigger { root.reload(); }
+                        return accept;
+                    }
+                }
+                if event.modifiers.alt && !event.modifiers.control {
+                    if event.text == Key.LeftArrow {
+                        if trigger { root.go-back(); }
+                        return accept;
+                    }
+                    if event.text == Key.RightArrow {
+                        if trigger { root.go-forward(); }
+                        return accept;
+                    }
+                }
+                if !event.modifiers.control && !event.modifiers.alt && event.text == Key.F5 {
+                    if trigger { root.reload(); }
+                    return accept;
+                }
+                reject
             }
+            capture-key-pressed(event) => { self.navigation-shortcut(event, !event.repeat) }
+            capture-key-released(event) => { self.navigation-shortcut(event, false) }
 
             VerticalLayout {
                 HorizontalLayout {
@@ -89,6 +118,13 @@ slint::slint! {
                 page-area := Rectangle {
                     vertical-stretch: 1;
                     clip: true;
+                    Rectangle {
+                        width: parent.width;
+                        height: 2px;
+                        background: #527fea;
+                        visible: root.loading;
+                        z: 1;
+                    }
                     page-focus-scope := FocusScope {
                         focus-on-click: false;
                         focus-on-tab-navigation: false;
@@ -154,7 +190,8 @@ slint::slint! {
 struct FrameReady {
     dirty: Cell<bool>,
     navigation_smoke: bool,
-    smoke_reload: Cell<bool>,
+    smoke_reload: Cell<u8>,
+    smoke_saw_loading: Cell<bool>,
     pointer_smoke: bool,
     keyboard_smoke: bool,
     resize_smoke: bool,
@@ -178,6 +215,19 @@ impl WebViewDelegate for FrameReady {
         if let Some(preview) = self.preview.upgrade() {
             preview.set_can_go_back(webview.can_go_back());
             preview.set_can_go_forward(webview.can_go_forward());
+        }
+    }
+
+    fn notify_load_status_changed(&self, _: WebView, status: LoadStatus) {
+        let loading = matches!(status, LoadStatus::Started | LoadStatus::HeadParsed);
+        if let Some(preview) = self.preview.upgrade() {
+            preview.set_loading(loading);
+        }
+        if self.navigation_smoke {
+            if loading {
+                self.smoke_saw_loading.set(true);
+            }
+            self.dirty.set(true);
         }
     }
 
@@ -210,10 +260,10 @@ impl WebViewDelegate for FrameReady {
                 intercepted.finish();
                 return;
             }
-            let color = if self.smoke_reload.get() {
-                "orange"
-            } else {
-                "green"
+            let color = match self.smoke_reload.get() {
+                1 => "orange",
+                2 => "purple",
+                _ => "green",
             };
             let html =
                 format!("<!doctype html><body style='background:{color}'>Navigation test</body>");
@@ -233,6 +283,7 @@ enum SmokeStep {
     Back,
     Forward,
     Reload,
+    FunctionReload,
     Click,
     Scroll,
     Type,
@@ -370,6 +421,18 @@ fn smoke_key(preview: &Preview, text: slint::SharedString) {
         .dispatch_event(WindowEvent::KeyReleased { text });
 }
 
+fn smoke_chord(preview: &Preview, modifier: slint::platform::Key, text: slint::SharedString) {
+    use slint::platform::WindowEvent;
+    let modifier: slint::SharedString = modifier.into();
+    preview.window().dispatch_event(WindowEvent::KeyPressed {
+        text: modifier.clone(),
+    });
+    smoke_key(preview, text);
+    preview
+        .window()
+        .dispatch_event(WindowEvent::KeyReleased { text: modifier });
+}
+
 const POINTER_PAGE: &str = r#"<!doctype html>
 <style>
 body { margin: 0 }
@@ -465,7 +528,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ready = Rc::new(FrameReady {
         dirty: Cell::new(false),
         navigation_smoke,
-        smoke_reload: Cell::new(false),
+        smoke_reload: Cell::new(0),
+        smoke_saw_loading: Cell::new(false),
         pointer_smoke,
         keyboard_smoke,
         resize_smoke,
@@ -649,20 +713,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 SmokeStep::Scroll if pixel == Some([255, 165, 0, 255]) => SmokeStep::Complete,
                 SmokeStep::Destination if destination && back && !forward => {
-                    preview.invoke_go_back();
+                    smoke_chord(
+                        &preview,
+                        slint::platform::Key::Alt,
+                        slint::platform::Key::LeftArrow.into(),
+                    );
                     SmokeStep::Back
                 }
                 SmokeStep::Back if start_page && !back && forward => {
-                    preview.invoke_go_forward();
+                    smoke_chord(
+                        &preview,
+                        slint::platform::Key::Alt,
+                        slint::platform::Key::RightArrow.into(),
+                    );
                     SmokeStep::Forward
                 }
                 SmokeStep::Forward if destination && back && !forward => {
-                    ready.smoke_reload.set(true);
-                    preview.invoke_reload();
+                    ready.smoke_reload.set(1);
+                    smoke_chord(&preview, slint::platform::Key::Control, "r".into());
                     SmokeStep::Reload
                 }
                 SmokeStep::Reload
                     if pixel == Some([255, 165, 0, 255]) && address == SMOKE_ADDRESS =>
+                {
+                    ready.smoke_reload.set(2);
+                    ready.smoke_saw_loading.set(false);
+                    smoke_key(&preview, slint::platform::Key::F5.into());
+                    SmokeStep::FunctionReload
+                }
+                SmokeStep::FunctionReload
+                    if pixel == Some([128, 0, 128, 255])
+                        && address == SMOKE_ADDRESS
+                        && ready.smoke_saw_loading.get()
+                        && !preview.get_loading() =>
                 {
                     SmokeStep::Complete
                 }
