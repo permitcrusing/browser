@@ -14,8 +14,12 @@ permissions:
   contents: read
 
 jobs:
-  network-windows:
-    runs-on: windows-2022
+  servo:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -24,11 +28,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
+        if: runner.os == 'Linux'
         with:
           python-version: "3.12"
       - name: Install Rust
         run: rustup toolchain install 1.100.0 --profile minimal
-      - name: Locate LLVM
+      - name: Locate LLVM on Windows
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $llvm = Join-Path $env:ProgramFiles "LLVM/bin"
@@ -36,23 +42,38 @@ jobs:
             throw "LLVM libclang.dll is missing from the runner"
           }
           "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
-      - uses: actions/cache@v4
+      - name: Install Linux build and software rendering dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang libclang-dev libegl-dev libgl-dev libgl1-mesa-dri libegl-mesa0 \
+            libfontconfig1-dev libfreetype6-dev libglib2.0-dev libharfbuzz-dev \
+            libdbus-1-dev libudev-dev libunwind-dev libwayland-dev libx11-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev \
+            libxkbcommon-x11-0 libxmu-dev openssl xauth xvfb
+      - uses: actions/cache/restore@v4
+        id: servo-cache
         with:
           path: |
             ~/.cargo/registry
             servo-target
-          key: servo-network-${{ runner.os }}-${{ hashFiles('prototypes/servo-slint/Cargo.lock') }}
+          key: servo-network-${{ matrix.os }}-${{ hashFiles('prototypes/servo-slint/Cargo.lock') }}
       - name: Test and build Servo prototype
+        shell: pwsh
         run: |
           cargo +1.100.0 test --locked --manifest-path prototypes/servo-slint/Cargo.toml -j 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo +1.100.0 build --locked --manifest-path prototypes/servo-slint/Cargo.toml -j 4
+      - uses: actions/cache/save@v4
+        if: steps.servo-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            servo-target
+          key: ${{ steps.servo-cache.outputs.cache-primary-key }}
       - name: Run real network and profile checks
-        shell: pwsh
-        run: |
-          $openssl = @("Git/ucrt64/bin/openssl.exe", "Git/mingw64/bin/openssl.exe", "Git/usr/bin/openssl.exe") |
-            ForEach-Object { Join-Path $env:ProgramFiles $_ } |
-            Where-Object { Test-Path $_ } |
-            Select-Object -First 1
-          if (!$openssl) { throw "OpenSSL is missing from Git for Windows" }
-          python prototypes/servo-slint/tests/smoke_network.py servo-target/debug/route-servo-slint-spike.exe $openssl
+        if: runner.os == 'Linux'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: xvfb-run -a python prototypes/servo-slint/tests/smoke_network.py servo-target/debug/route-servo-slint-spike openssl

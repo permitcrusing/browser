@@ -50,6 +50,23 @@ class Origin(http.server.BaseHTTPRequestHandler):
         pass
 
 
+class TlsOrigin(http.server.ThreadingHTTPServer):
+    def __init__(self, context):
+        super().__init__(("127.0.0.1", 0), Origin)
+        self.context = context
+        self.connections = 0
+
+    def get_request(self):
+        raw, address = super().get_request()
+        self.connections += 1
+        raw.settimeout(10)
+        try:
+            return self.context.wrap_socket(raw, server_side=True), address
+        except OSError:
+            raw.close()
+            raise
+
+
 class Proxy(socketserver.StreamRequestHandler):
     def handle(self):
         self.connection.settimeout(10)
@@ -163,12 +180,10 @@ def main(exe, openssl):
                 ("/seed", ""), ("/other-profile", ""), ("/same-profile", PROFILE_COOKIE),
             ], "persistent cookie survived restart and stayed within its named profile")
 
-        tls_origin = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Origin)
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(work / "site.pem", work / "site.key")
-        tls_origin.socket = tls.wrap_socket(tls_origin.socket, server_side=True)
 
-        with serve(tls_origin) as origin:
+        with serve(TlsOrigin(tls)) as origin:
             https = f"https://127.0.0.1:{origin.server_port}"
             browser(exe, https + "/https", work, ca=ca)
             check(origin.requests == [("/https", "")], "direct HTTPS used the test CA")
@@ -184,15 +199,18 @@ def main(exe, openssl):
 
                 proxy.refuse = True
                 before = list(origin.requests)
+                connections_before = origin.connections
                 browser(exe, https + "/proxy-refusal", work, ca=ca, proxy=proxy_url, fail=True)
-                check(proxy.requests[-1] == connect and origin.requests == before,
+                check(proxy.requests == [connect, connect]
+                      and origin.connections == connections_before and origin.requests == before,
                       "CONNECT refusal made no direct origin request")
 
             with socket.socket() as down:
                 down.bind(("127.0.0.1", 0))
                 down_url = f"http://127.0.0.1:{down.getsockname()[1]}/"
                 browser(exe, https + "/proxy-down", work, ca=ca, proxy=down_url, fail=True)
-                check(origin.requests == before, "unavailable proxy made no direct origin request")
+                check(origin.connections == connections_before and origin.requests == before,
+                      "unavailable proxy made no direct origin connection")
 
 
 if __name__ == "__main__":
