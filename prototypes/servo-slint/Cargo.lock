@@ -6085,7 +6085,9 @@ name = "route-servo-slint-spike"
 version = "0.1.0"
 dependencies = [
  "dpi",
+ "http",
  "servo",
+ "servo-embedder-traits",
  "slint",
  "url",
 ]
