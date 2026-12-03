@@ -1,0 +1,199 @@
+"""Run ROUTE against real loopback origins and a local CONNECT proxy."""
+
+import contextlib
+import http.server
+import os
+from pathlib import Path
+import select
+import socket
+import socketserver
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+
+
+GREEN = b"<!doctype html><body style='background:green'>Network test</body>"
+PROFILE_COOKIE = "route-profile=personal"
+
+
+class Origin(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        cookie = self.headers.get("Cookie", "")
+        self.server.requests.append((self.path, cookie))
+        expected = {
+            "/http": "",
+            "/https": "",
+            "/proxy": "",
+            "/proxy-refusal": "",
+            "/proxy-down": "",
+            "/seed": "",
+            "/other-profile": "",
+            "/same-profile": PROFILE_COOKIE,
+        }.get(self.path)
+
+        if expected is None or cookie != expected:
+            self.send_error(400, "Unexpected test path or cookie")
+            return
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(GREEN)))
+        if self.path == "/seed":
+            self.send_header("Set-Cookie", f"{PROFILE_COOKIE}; Path=/; Max-Age=3600; HttpOnly")
+        self.end_headers()
+        self.wfile.write(GREEN)
+
+    def log_message(self, fmt, *args):
+        pass
+
+
+class Proxy(socketserver.StreamRequestHandler):
+    def handle(self):
+        self.connection.settimeout(10)
+        request_line = self.rfile.readline(4096).strip().decode("ascii")
+        self.server.requests.append(request_line)
+        while self.rfile.readline(4096) not in (b"\r\n", b""):
+            pass
+
+        port = self.server.target_port
+        if request_line != f"CONNECT 127.0.0.1:{port} HTTP/1.1":
+            self.wfile.write(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+            return
+        if self.server.refuse:
+            self.wfile.write(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
+            return
+
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as origin:
+            self.wfile.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            peers = {self.connection: origin, origin: self.connection}
+            while readable := select.select(list(peers), [], [], 10)[0]:
+                for source in readable:
+                    data = source.recv(65536)
+                    if not data:
+                        return
+                    peers[source].sendall(data)
+
+
+class ProxyServer(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+
+
+@contextlib.contextmanager
+def serve(server):
+    with server:
+        server.requests = []
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def certificates(work, openssl):
+    def run(*args):
+        result = subprocess.run([openssl, *args], cwd=work, capture_output=True, text=True)
+        if result.returncode:
+            raise RuntimeError(result.stderr)
+
+    run(
+        "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+        "-subj", "/CN=ROUTE test CA", "-keyout", "ca.key", "-out", "ca.pem",
+        "-addext", "basicConstraints=critical,CA:TRUE",
+        "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+    )
+    run(
+        "req", "-newkey", "rsa:2048", "-nodes",
+        "-subj", "/CN=127.0.0.1", "-keyout", "site.key", "-out", "site.csr",
+    )
+    (work / "site.ext").write_text(
+        "basicConstraints=critical,CA:FALSE\n"
+        "keyUsage=critical,digitalSignature,keyEncipherment\n"
+        "extendedKeyUsage=serverAuth\n"
+        "subjectAltName=IP:127.0.0.1\n",
+        encoding="ascii",
+    )
+    run(
+        "x509", "-req", "-in", "site.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+        "-CAcreateserial", "-days", "1", "-extfile", "site.ext", "-out", "site.pem",
+    )
+
+
+def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False):
+    env = os.environ.copy()
+    for key in ("ROUTE_SMOKE_CA", "ROUTE_SMOKE_PROXY", "ROUTE_SMOKE_PROFILE"):
+        env.pop(key, None)
+    env["LOCALAPPDATA"] = str(work)
+    if ca is not None:
+        env["ROUTE_SMOKE_CA"] = str(ca)
+    if proxy is not None:
+        env["ROUTE_SMOKE_PROXY"] = proxy
+    if profile is not None:
+        env["ROUTE_SMOKE_PROFILE"] = profile
+
+    mode = "--smoke-network-failure" if fail else "--smoke-network"
+    subprocess.run([exe, mode, url], env=env, check=True, timeout=45)
+
+
+def check(condition, message):
+    if not condition:
+        raise AssertionError(message)
+    print(f"PASS {message}", flush=True)
+
+
+def main(exe, openssl):
+    with tempfile.TemporaryDirectory(prefix="route-network-") as directory:
+        work = Path(directory)
+        certificates(work, openssl)
+        ca = work / "ca.pem"
+
+        with serve(http.server.ThreadingHTTPServer(("127.0.0.1", 0), Origin)) as origin:
+            http_url = f"http://127.0.0.1:{origin.server_port}"
+            browser(exe, http_url + "/http", work)
+            check(origin.requests == [("/http", "")], "direct HTTP reached the origin")
+
+            browser(exe, http_url + "/seed", work, profile="personal")
+            browser(exe, http_url + "/other-profile", work, profile="work")
+            browser(exe, http_url + "/same-profile", work, profile="personal")
+            check(origin.requests[-3:] == [
+                ("/seed", ""), ("/other-profile", ""), ("/same-profile", PROFILE_COOKIE),
+            ], "persistent cookie survived restart and stayed within its named profile")
+
+        tls_origin = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Origin)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(work / "site.pem", work / "site.key")
+        tls_origin.socket = tls.wrap_socket(tls_origin.socket, server_side=True)
+
+        with serve(tls_origin) as origin:
+            https = f"https://127.0.0.1:{origin.server_port}"
+            browser(exe, https + "/https", work, ca=ca)
+            check(origin.requests == [("/https", "")], "direct HTTPS used the test CA")
+
+            with serve(ProxyServer(("127.0.0.1", 0), Proxy)) as proxy:
+                proxy.target_port = origin.server_port
+                proxy.refuse = False
+                proxy_url = f"http://127.0.0.1:{proxy.server_address[1]}/"
+                connect = f"CONNECT 127.0.0.1:{origin.server_port} HTTP/1.1"
+                browser(exe, https + "/proxy", work, ca=ca, proxy=proxy_url)
+                check(proxy.requests == [connect] and origin.requests[-1] == ("/proxy", ""),
+                      "HTTPS passed through the CONNECT proxy")
+
+                proxy.refuse = True
+                before = list(origin.requests)
+                browser(exe, https + "/proxy-refusal", work, ca=ca, proxy=proxy_url, fail=True)
+                check(proxy.requests[-1] == connect and origin.requests == before,
+                      "CONNECT refusal made no direct origin request")
+
+            with socket.socket() as down:
+                down.bind(("127.0.0.1", 0))
+                down_url = f"http://127.0.0.1:{down.getsockname()[1]}/"
+                browser(exe, https + "/proxy-down", work, ca=ca, proxy=down_url, fail=True)
+                check(origin.requests == before, "unavailable proxy made no direct origin request")
+
+
+if __name__ == "__main__":
+    main(str(Path(sys.argv[1]).resolve()), sys.argv[2])

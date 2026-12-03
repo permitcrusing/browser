@@ -1,3 +1,6 @@
+mod network_smoke;
+mod profile;
+
 use std::{
     cell::{Cell, RefCell},
     io,
@@ -433,6 +436,7 @@ enum SmokeStep {
     Forward,
     Reload,
     FunctionReload,
+    Network,
     NewTab,
     SecondTab,
     FirstTab,
@@ -673,7 +677,41 @@ fn web_address(input: &str) -> Option<url::Url> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let argument = std::env::args().nth(1);
+    let mut args = std::env::args().skip(1);
+    let argument = args.next();
+    let mut opts = servo::Opts::default();
+    let mut prefs = servo::Preferences::default();
+    let mut network_smoke = None;
+    let profile_name = match argument.as_deref() {
+        None => Some("default".into()),
+        Some("--profile") => Some(
+            args.next()
+                .ok_or_else(|| io::Error::other("--profile requires a name"))?,
+        ),
+        Some("--smoke-network" | "--smoke-network-failure") => {
+            let address = args
+                .next()
+                .ok_or_else(|| io::Error::other("Network smoke requires a loopback URL"))?;
+            network_smoke = Some(network_smoke::NetworkSmoke::startup(
+                &address,
+                argument.as_deref() == Some("--smoke-network-failure"),
+                &mut opts,
+                &mut prefs,
+            )?);
+            std::env::var("ROUTE_SMOKE_PROFILE").ok()
+        }
+        _ => None,
+    };
+    if args.next().is_some() {
+        return Err(io::Error::other("Unexpected extra argument").into());
+    }
+    let profile = profile_name
+        .as_deref()
+        .map(profile::Profile::open)
+        .transpose()?;
+    if let Some(profile) = &profile {
+        opts.config_dir = Some(profile.directory().to_owned());
+    }
     let pointer_smoke = argument.as_deref() == Some("--smoke-pointer");
     let keyboard_smoke = argument.as_deref() == Some("--smoke-keyboard");
     let resize_smoke = argument.as_deref() == Some("--smoke-resize");
@@ -685,10 +723,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         || argument.as_deref() == Some("--smoke-navigation");
     let smoke = match argument.as_deref() {
         Some(
-            "--smoke" | "--smoke-navigation" | "--smoke-pointer" | "--smoke-keyboard"
-            | "--smoke-resize" | "--smoke-tabs",
+            "--smoke"
+            | "--smoke-navigation"
+            | "--smoke-pointer"
+            | "--smoke-keyboard"
+            | "--smoke-resize"
+            | "--smoke-tabs"
+            | "--smoke-network"
+            | "--smoke-network-failure",
         ) => true,
-        None => false,
+        None | Some("--profile") => false,
         Some(_) => return Err(io::Error::other("Unrecognized argument").into()),
     };
     let received_frame = Rc::new(Cell::new(None));
@@ -696,13 +740,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let deadline = Instant::now() + Duration::from_secs(30);
     let preview = Preview::new()?;
     let tabs = SharedTabs::default();
-    let servo = ServoBuilder::default().build();
+    let servo = ServoBuilder::default()
+        .opts(opts)
+        .preferences(prefs)
+        .build();
     let ready = Rc::new(FrameReady {
         active: Cell::new(None),
         tabs: Rc::downgrade(&tabs),
         tabs_smoke,
         dirty: Cell::new(false),
-        navigation_smoke,
+        navigation_smoke: navigation_smoke || network_smoke.is_some(),
         smoke_reload: Cell::new(0),
         smoke_saw_loading: Cell::new(false),
         pointer_smoke,
@@ -888,6 +935,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let start_page = pixel == Some([0, 0, 128, 255]) && address.is_empty();
             let destination = pixel == Some([0, 128, 0, 255]) && address == SMOKE_ADDRESS;
             smoke_step = match smoke_step {
+                SmokeStep::Start if start_page && network_smoke.is_some() => {
+                    let test = network_smoke.as_ref().expect("checked network smoke");
+                    ready.smoke_saw_loading.set(false);
+                    preview.invoke_navigate(test.url.as_str().into());
+                    SmokeStep::Network
+                }
+                SmokeStep::Network if ready.smoke_saw_loading.get() && !preview.get_loading() => {
+                    let test = network_smoke.as_ref().expect("network smoke step");
+                    if address != test.url.as_str() {
+                        return;
+                    }
+                    let received_marker = pixel == Some([0, 128, 0, 255]);
+                    if received_marker == test.expect_failure {
+                        return;
+                    }
+                    SmokeStep::Complete
+                }
                 SmokeStep::Start if start_page && navigation_smoke => {
                     preview.invoke_navigate(SMOKE_ADDRESS.into());
                     SmokeStep::Destination
