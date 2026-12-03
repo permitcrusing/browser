@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from urllib.parse import urlsplit
 
 
 GREEN = b"<!doctype html><body style='background:green'>Network test</body>"
@@ -21,7 +22,8 @@ PROFILE_COOKIE = "route-profile=personal"
 class Origin(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         cookie = self.headers.get("Cookie", "")
-        self.server.requests.append((self.path, cookie))
+        path = urlsplit(self.path).path
+        self.server.requests.append((path, cookie))
         expected = {
             "/http": "",
             "/https": "",
@@ -31,7 +33,7 @@ class Origin(http.server.BaseHTTPRequestHandler):
             "/seed": "",
             "/other-profile": "",
             "/same-profile": PROFILE_COOKIE,
-        }.get(self.path)
+        }.get(path)
 
         if expected is None or cookie != expected:
             self.send_error(400, "Unexpected test path or cookie")
@@ -41,7 +43,7 @@ class Origin(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(GREEN)))
-        if self.path == "/seed":
+        if path == "/seed":
             self.send_header("Set-Cookie", f"{PROFILE_COOKIE}; Path=/; Max-Age=3600; HttpOnly")
         self.end_headers()
         self.wfile.write(GREEN)
@@ -185,7 +187,7 @@ def main(exe, openssl):
 
         with serve(TlsOrigin(tls)) as origin:
             https = f"https://127.0.0.1:{origin.server_port}"
-            browser(exe, f"127.0.0.1:{origin.server_port}/https", work, ca=ca)
+            browser(exe, f"127.0.0.1:{origin.server_port}/https?private=test", work, ca=ca)
             check(origin.requests == [("/https", "")], "an address without a scheme used HTTPS and the test CA")
 
             with serve(ProxyServer(("127.0.0.1", 0), Proxy)) as proxy:

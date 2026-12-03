@@ -1,4 +1,5 @@
 mod address;
+mod network_journal;
 mod network_smoke;
 mod profile;
 
@@ -28,10 +29,15 @@ slint::slint! {
         preferred-width: 640px;
         preferred-height: 420px;
         min-width: 440px;
-        min-height: 240px;
+        min-height: root.inspector-open ? 355px : 240px;
         out property <length> page-width: page-area.width;
         out property <length> page-height: page-area.height;
         in property <image> frame;
+        in-out property <bool> inspector-open;
+        in property <[string]> request-rows;
+        callback refresh-inspector();
+        callback clear-inspector();
+        changed inspector-open => { root.refresh-inspector(); }
         in property <bool> loading: true;
         in property <[string]> tab-labels;
         in property <int> active-tab;
@@ -143,6 +149,11 @@ slint::slint! {
                         text: "Close tab";
                         clicked => { root.close-tab(); }
                     }
+                    Button {
+                        text: "Network";
+                        primary: root.inspector-open;
+                        clicked => { root.inspector-open = !root.inspector-open; }
+                    }
                 }
                 HorizontalLayout {
                     padding: 8px;
@@ -174,6 +185,40 @@ slint::slint! {
                 }
                 if root.navigation-error != "": Text {
                     text: root.navigation-error;
+                }
+                if root.inspector-open: VerticalLayout {
+                    height: 140px;
+                    padding: 8px;
+                    spacing: 4px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "Network Inspector";
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        Button {
+                            text: "Clear";
+                            enabled: root.request-rows.length > 0;
+                            clicked => { root.clear-inspector(); }
+                        }
+                    }
+                    if root.request-rows.length == 0: Text {
+                        text: "Requests appear as this tab loads.";
+                        vertical-stretch: 1;
+                    }
+                    if root.request-rows.length > 0: ScrollView {
+                        horizontal-scrollbar-policy: always-off;
+                        viewport-height: root.request-rows.length * 22px;
+                        for request[index] in root.request-rows: Text {
+                            y: index * 22px;
+                            width: parent.width;
+                            height: 22px;
+                            text: request;
+                            overflow: elide;
+                        }
+                    }
                 }
                 page-area := Rectangle {
                     vertical-stretch: 1;
@@ -329,11 +374,14 @@ fn show_active(
     preview.set_can_go_forward(next.can_go_forward());
     update_tab_strip(preview, &tabs.borrow());
     ready.dirty.set(true);
+    ready.refresh_inspector(preview);
 }
 
 struct FrameReady {
     active: Cell<Option<WebViewId>>,
     tabs: Weak<RefCell<Tabs>>,
+    journal: RefCell<network_journal::NetworkJournal>,
+    journal_dirty: Cell<bool>,
     tabs_smoke: bool,
     dirty: Cell<bool>,
     navigation_smoke: bool,
@@ -343,6 +391,24 @@ struct FrameReady {
     keyboard_smoke: bool,
     resize_smoke: bool,
     preview: slint::Weak<Preview>,
+}
+
+impl FrameReady {
+    fn refresh_inspector(&self, preview: &Preview) {
+        self.journal_dirty.set(false);
+        if !preview.get_inspector_open() {
+            return;
+        }
+        let journal = self.journal.borrow();
+        let entries: Vec<SharedString> = self
+            .active
+            .get()
+            .into_iter()
+            .flat_map(|tab| journal.entries(tab))
+            .map(SharedString::from)
+            .collect();
+        preview.set_request_rows(ModelRc::new(VecModel::from(entries)));
+    }
 }
 
 impl WebViewDelegate for FrameReady {
@@ -381,8 +447,23 @@ impl WebViewDelegate for FrameReady {
         }
     }
 
-    fn load_web_resource(&self, _: WebView, load: servo::WebResourceLoad) {
+    fn load_web_resource(&self, view: WebView, load: servo::WebResourceLoad) {
         let request = load.request();
+        if self.active.get() == Some(view.id())
+            && self
+                .preview
+                .upgrade()
+                .is_some_and(|preview| preview.get_inspector_open())
+        {
+            self.journal.borrow_mut().record(
+                view.id(),
+                request.method.as_str(),
+                request.url.as_url(),
+                request.is_for_main_frame,
+                request.is_redirect,
+            );
+            self.journal_dirty.set(true);
+        }
         if self.navigation_smoke
             && request.is_for_main_frame
             && (request.url.as_str() == SMOKE_ADDRESS
@@ -740,6 +821,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ready = Rc::new(FrameReady {
         active: Cell::new(None),
         tabs: Rc::downgrade(&tabs),
+        journal: RefCell::default(),
+        journal_dirty: Cell::new(false),
         tabs_smoke,
         dirty: Cell::new(false),
         navigation_smoke: navigation_smoke || network_smoke.is_some(),
@@ -755,6 +838,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     show_active(&preview, &tabs, &ready, None);
     connect_page_pointer(&preview, &tabs);
     connect_page_keyboard(&preview, &tabs);
+
+    let inspector = ready.clone();
+    let inspector_window = preview.as_weak();
+    preview.on_refresh_inspector(move || {
+        if let Some(window) = inspector_window.upgrade() {
+            inspector.refresh_inspector(&window);
+        }
+    });
+    let clear_inspector = ready.clone();
+    let clear_window = preview.as_weak();
+    preview.on_clear_inspector(move || {
+        if let Some(tab) = clear_inspector.active.get() {
+            clear_inspector.journal.borrow_mut().clear(tab);
+        }
+        if let Some(window) = clear_window.upgrade() {
+            clear_inspector.refresh_inspector(&window);
+        }
+    });
 
     let new_tab_servo = servo.clone();
     let new_tab_tabs = tabs.clone();
@@ -820,6 +921,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             tabs.active = index.min(tabs.views.len() - 1);
             removed
         };
+        close_ready.journal.borrow_mut().clear(removed.id());
         show_active(&window, &close_tabs, &close_ready, Some(removed));
     });
 
@@ -895,6 +997,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         servo.spin_event_loop();
+        if ready.journal_dirty.get() {
+            ready.refresh_inspector(&preview);
+        }
         let Some((size, _)) = viewport else { return };
         if !ready.dirty.replace(false) {
             return;
@@ -931,12 +1036,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 SmokeStep::Start if start_page && network_smoke.is_some() => {
                     let test = network_smoke.as_ref().expect("checked network smoke");
                     ready.smoke_saw_loading.set(false);
+                    preview.set_inspector_open(true);
                     preview.invoke_navigate(test.input.as_str().into());
                     SmokeStep::Network
                 }
                 SmokeStep::Network if ready.smoke_saw_loading.get() && !preview.get_loading() => {
                     let test = network_smoke.as_ref().expect("network smoke step");
                     if address != test.url.as_str() {
+                        return;
+                    }
+                    let record =
+                        format!("GET  {}  · Page", test.url.origin().ascii_serialization());
+                    if !preview
+                        .get_request_rows()
+                        .iter()
+                        .any(|row| row == record.as_str())
+                    {
                         return;
                     }
                     let received_marker = pixel == Some([0, 128, 0, 255]);
@@ -946,15 +1061,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     SmokeStep::Complete
                 }
                 SmokeStep::Start if start_page && navigation_smoke => {
+                    if tabs_smoke {
+                        preview.set_inspector_open(true);
+                    }
                     preview.invoke_navigate("route.invalid/smoke".into());
                     SmokeStep::Destination
                 }
                 SmokeStep::Start if start_page => SmokeStep::Complete,
-                SmokeStep::Destination if destination && tabs_smoke && back => {
+                SmokeStep::Destination
+                    if destination
+                        && tabs_smoke
+                        && back
+                        && preview.get_request_rows().row_data(0).as_deref()
+                            == Some("GET  https://route.invalid  · Page") =>
+                {
                     smoke_chord(&preview, slint::platform::Key::Control, "t".into());
                     SmokeStep::NewTab
                 }
-                SmokeStep::NewTab if start_page && !back && preview.get_active_tab() == 1 => {
+                SmokeStep::NewTab
+                    if start_page
+                        && !back
+                        && preview.get_active_tab() == 1
+                        && preview.get_request_rows().row_count() == 0 =>
+                {
                     preview.invoke_navigate(SECOND_TAB_ADDRESS.into());
                     SmokeStep::SecondTab
                 }
@@ -977,8 +1106,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     SmokeStep::RemainingTab
                 }
                 SmokeStep::RemainingTab
-                    if destination && back && tabs.borrow().views.len() == 1 =>
+                    if destination
+                        && back
+                        && tabs.borrow().views.len() == 1
+                        && preview.get_request_rows().row_data(0).as_deref()
+                            == Some("GET  https://route.invalid  · Page") =>
                 {
+                    preview.invoke_clear_inspector();
+                    if preview.get_request_rows().row_count() != 0 {
+                        return;
+                    }
                     SmokeStep::Complete
                 }
                 SmokeStep::Destination if destination && resize_smoke => {
