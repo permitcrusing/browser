@@ -16,6 +16,6 @@ servo = { version = "=0.8.0", default-features = false, features = ["baked-in-re
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software"] }
 ```
 
-На Windows x64 с Rust 1.100.0 Cargo завершился до компиляции. Servo через `mozjs_sys → icu_capi` требует `icu_normalizer ~2.1.1`, а Slint через `parley_engine` требует `^2.3.0`. Для Slint 1.16.1 Cargo разрешил зависимости с ICU 2.1.1. Если общий процесс требует несовместимых зависимостей, отдельные Cargo workspace для движка и оболочки позволят независимо фиксировать их версии. Такой вариант потребует ограниченного протокола IPC для кадров и событий.
+На Windows x64 с Rust 1.100.0 Cargo завершился до компиляции. Servo через `mozjs_sys → icu_capi` требует `icu_normalizer ~2.1.1`, а Slint через `parley_engine` требует `^2.3.0`. Для Slint 1.16.1 Cargo разрешил зависимости с ICU 2.1.1. При отключённом JIT сборка `mozjs_sys` потребовала MozillaBuild. Включение `js_jit` позволило использовать готовый SpiderMonkey и завершить `cargo check --locked` для [отдельного прототипа](../../prototypes/servo-slint/README.md). Если общий процесс требует несовместимых зависимостей, отдельные Cargo workspace для движка и оболочки позволят независимо фиксировать их версии. Такой вариант потребует ограниченного протокола IPC для кадров и событий.
 
 Успех прототипа означает, что HTML, отрисованный Servo, виден в окне Slint. Сначала проверяем программный рендер, затем ввод, масштабирование, закрытие окна и только после этого GPU-композицию.
