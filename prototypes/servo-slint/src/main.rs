@@ -18,8 +18,12 @@ slint::slint! {
     import { Button, LineEdit } from "std-widgets.slint";
     export component Preview inherits Window {
         title: "ROUTE Browser — Servo preview";
-        width: 640px;
-        height: 360px;
+        preferred-width: 640px;
+        preferred-height: 420px;
+        min-width: 440px;
+        min-height: 240px;
+        out property <length> page-width: page-area.width;
+        out property <length> page-height: page-area.height;
         in property <image> frame;
         in-out property <string> address;
         in-out property <string> navigation-error;
@@ -82,7 +86,7 @@ slint::slint! {
                 if root.navigation-error != "": Text {
                     text: root.navigation-error;
                 }
-                Rectangle {
+                page-area := Rectangle {
                     vertical-stretch: 1;
                     clip: true;
                     page-focus-scope := FocusScope {
@@ -98,10 +102,8 @@ slint::slint! {
                             accept
                         }
                         TouchArea {
-                            width: min(parent.width, parent.height * 640 / 360);
-                            height: self.width * 360 / 640;
-                            x: (parent.width - self.width) / 2;
-                            y: (parent.height - self.height) / 2;
+                            width: parent.width;
+                            height: parent.height;
                             enabled: self.width > 0px && self.height > 0px;
                             property <bool> left-down;
                             property <float> page-x: self.mouse-x / max(self.width, 1px);
@@ -155,6 +157,7 @@ struct FrameReady {
     smoke_reload: Cell<bool>,
     pointer_smoke: bool,
     keyboard_smoke: bool,
+    resize_smoke: bool,
     preview: slint::Weak<Preview>,
 }
 
@@ -192,6 +195,11 @@ impl WebViewDelegate for FrameReady {
             );
             let response = embedder_traits::WebResourceResponse::new(url).headers(headers);
             let mut intercepted = load.intercept(response);
+            if self.resize_smoke {
+                intercepted.send_body_data(RESIZE_PAGE.as_bytes().to_vec());
+                intercepted.finish();
+                return;
+            }
             if self.keyboard_smoke {
                 intercepted.send_body_data(KEYBOARD_PAGE.as_bytes().to_vec());
                 intercepted.finish();
@@ -229,11 +237,32 @@ enum SmokeStep {
     Scroll,
     Type,
     Backspace,
+    Wide,
+    WideClick,
+    Narrow,
     Complete,
 }
 
-const VIEW_WIDTH: u32 = 640;
-const VIEW_HEIGHT: u32 = 360;
+const MAX_SURFACE_EDGE: f32 = 4096.0;
+const RESIZE_PAGE: &str = r#"<!doctype html>
+<style>
+html { background: green }
+@media (min-width: 800px) {
+    html { background: orange }
+    html.clicked { background: purple }
+}
+button { position: fixed; right: 24px; bottom: 24px; width: 80px; height: 40px }
+</style>
+<button onclick="document.documentElement.classList.add('clicked')">Resize test</button>"#;
+
+fn viewport(width: f32, height: f32, dpi: f32) -> Option<(PhysicalSize<u32>, f32)> {
+    if width <= 0. || height <= 0. {
+        return None;
+    }
+    let scale = dpi.min(MAX_SURFACE_EDGE / width.max(height));
+    let physical = |dimension: f32| (dimension * scale).round().max(1.) as u32;
+    Some((PhysicalSize::new(physical(width), physical(height)), scale))
+}
 const KEYBOARD_PAGE: &str = r#"<!doctype html>
 <style>
 body { margin: 0 }
@@ -312,9 +341,8 @@ fn connect_page_keyboard(preview: &Preview, webview: &WebView) {
     });
 }
 
-fn smoke_click(preview: &Preview) {
+fn smoke_click(preview: &Preview, position: slint::LogicalPosition) {
     use slint::platform::{PointerEventButton, WindowEvent};
-    let position = slint::LogicalPosition::new(320., 180.);
     preview
         .window()
         .dispatch_event(WindowEvent::PointerMoved { position });
@@ -350,15 +378,15 @@ section { height: 200vh; background: orange }
 </style>
 <button onclick="this.style.background = 'purple'">Pointer test</button><section></section>"#;
 
-fn page_point(x: f32, y: f32) -> DevicePoint {
-    DevicePoint::new(x * VIEW_WIDTH as f32, y * VIEW_HEIGHT as f32)
+fn page_point(size: PhysicalSize<u32>, x: f32, y: f32) -> DevicePoint {
+    DevicePoint::new(x * size.width as f32, y * size.height as f32)
 }
 
 fn connect_page_pointer(preview: &Preview, webview: &WebView) {
     let move_view = webview.clone();
     preview.on_page_move(move |x, y| {
         move_view.notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(
-            page_point(x, y).into(),
+            page_point(move_view.rendering_context().size(), x, y).into(),
         )));
     });
     let button_view = webview.clone();
@@ -371,7 +399,7 @@ fn connect_page_pointer(preview: &Preview, webview: &WebView) {
         button_view.notify_input_event(InputEvent::MouseButton(MouseButtonEvent::new(
             action,
             MouseButton::Primary,
-            page_point(x, y).into(),
+            page_point(button_view.rendering_context().size(), x, y).into(),
         )));
     });
     let leave_view = webview.clone();
@@ -382,14 +410,15 @@ fn connect_page_pointer(preview: &Preview, webview: &WebView) {
     });
     let wheel_view = webview.clone();
     preview.on_page_wheel(move |x, y, dx, dy| {
+        let size = wheel_view.rendering_context().size();
         wheel_view.notify_input_event(InputEvent::Wheel(WheelEvent::new(
             WheelDelta {
-                x: f64::from(dx) * f64::from(VIEW_WIDTH),
-                y: f64::from(dy) * f64::from(VIEW_HEIGHT),
+                x: f64::from(dx) * f64::from(size.width),
+                y: f64::from(dy) * f64::from(size.height),
                 z: 0.0,
                 mode: WheelMode::DeltaPixel,
             },
-            page_point(x, y).into(),
+            page_point(size, x, y).into(),
         )));
     });
 }
@@ -410,10 +439,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let argument = std::env::args().nth(1);
     let pointer_smoke = argument.as_deref() == Some("--smoke-pointer");
     let keyboard_smoke = argument.as_deref() == Some("--smoke-keyboard");
-    let navigation_smoke =
-        pointer_smoke || keyboard_smoke || argument.as_deref() == Some("--smoke-navigation");
+    let resize_smoke = argument.as_deref() == Some("--smoke-resize");
+    let navigation_smoke = pointer_smoke
+        || keyboard_smoke
+        || resize_smoke
+        || argument.as_deref() == Some("--smoke-navigation");
     let smoke = match argument.as_deref() {
-        Some("--smoke" | "--smoke-navigation" | "--smoke-pointer" | "--smoke-keyboard") => true,
+        Some(
+            "--smoke" | "--smoke-navigation" | "--smoke-pointer" | "--smoke-keyboard"
+            | "--smoke-resize",
+        ) => true,
         None => false,
         Some(_) => return Err(io::Error::other("Unrecognized argument").into()),
     };
@@ -421,7 +456,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let frame_seen = received_frame.clone();
     let deadline = Instant::now() + Duration::from_secs(30);
     let preview = Preview::new()?;
-    let size = PhysicalSize::new(VIEW_WIDTH, VIEW_HEIGHT);
+    let size = PhysicalSize::new(1, 1);
     let context = Rc::new(
         SoftwareRenderingContext::new(size)
             .map_err(|error| io::Error::other(format!("{error:?}")))?,
@@ -433,6 +468,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         smoke_reload: Cell::new(false),
         pointer_smoke,
         keyboard_smoke,
+        resize_smoke,
         preview: preview.as_weak(),
     });
     let webview = WebViewBuilder::new(&servo, context.clone())
@@ -483,7 +519,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return;
         }
 
+        let Some(preview) = window.upgrade() else {
+            return;
+        };
+        let viewport = viewport(
+            preview.get_page_width(),
+            preview.get_page_height(),
+            preview.window().scale_factor(),
+        );
+        if let Some((size, scale)) = viewport {
+            let mut hidpi = webview.hidpi_scale_factor();
+            hidpi.0 = scale;
+            webview.set_hidpi_scale_factor(hidpi);
+            if context.size() != size {
+                webview.resize(size);
+            }
+        }
+
         servo.spin_event_loop();
+        let Some((size, _)) = viewport else { return };
         if !ready.dirty.replace(false) {
             return;
         }
@@ -491,15 +545,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         webview.paint();
         let bounds = DeviceIntRect::new(
             DeviceIntPoint::origin(),
-            DeviceIntPoint::new(VIEW_WIDTH as i32, VIEW_HEIGHT as i32),
+            DeviceIntPoint::new(size.width as i32, size.height as i32),
         );
-        if let (Some(preview), Some(frame)) = (window.upgrade(), context.read_to_image(bounds)) {
+        if let Some(frame) = context.read_to_image(bounds) {
             let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
                 frame.as_raw(),
                 frame.width(),
                 frame.height(),
             );
-            let pixel = frame.get_pixel_checked(630, 350).map(|p| p.0);
+            let pixel = frame
+                .get_pixel_checked(
+                    size.width.saturating_sub(12),
+                    size.height.saturating_sub(12),
+                )
+                .map(|p| p.0);
             preview.set_frame(Image::from_rgba8(buffer));
             if !smoke {
                 return;
@@ -516,12 +575,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     SmokeStep::Destination
                 }
                 SmokeStep::Start if start_page => SmokeStep::Complete,
+                SmokeStep::Destination if destination && resize_smoke => {
+                    preview
+                        .window()
+                        .set_size(slint::LogicalSize::new(900., 540.));
+                    SmokeStep::Wide
+                }
+                SmokeStep::Wide
+                    if pixel == Some([255, 165, 0, 255]) && preview.get_page_width() >= 800. =>
+                {
+                    let window_size = preview
+                        .window()
+                        .size()
+                        .to_logical(preview.window().scale_factor());
+                    smoke_click(
+                        &preview,
+                        slint::LogicalPosition::new(
+                            window_size.width - 64.,
+                            window_size.height - 44.,
+                        ),
+                    );
+                    SmokeStep::WideClick
+                }
+                SmokeStep::WideClick if pixel == Some([128, 0, 128, 255]) => {
+                    preview
+                        .window()
+                        .set_size(slint::LogicalSize::new(520., 400.));
+                    SmokeStep::Narrow
+                }
+                SmokeStep::Narrow if destination && preview.get_page_width() < 800. => {
+                    SmokeStep::Complete
+                }
                 SmokeStep::Destination if destination && pointer_smoke => {
-                    smoke_click(&preview);
+                    smoke_click(&preview, slint::LogicalPosition::new(320., 180.));
                     SmokeStep::Click
                 }
                 SmokeStep::Destination if destination && keyboard_smoke => {
-                    smoke_click(&preview);
+                    smoke_click(&preview, slint::LogicalPosition::new(320., 180.));
                     smoke_key(&preview, "a".into());
                     smoke_key(&preview, "\u{044f}".into());
                     SmokeStep::Type
@@ -597,7 +687,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::web_address;
+    use super::{viewport, web_address};
+    use dpi::PhysicalSize;
+
+    #[test]
+    fn viewport_uses_dpi_and_preserves_aspect_when_capped() {
+        assert_eq!(
+            viewport(640., 360., 1.5),
+            Some((PhysicalSize::new(960, 540), 1.5))
+        );
+        assert_eq!(
+            viewport(4096., 2048., 2.),
+            Some((PhysicalSize::new(4096, 2048), 1.))
+        );
+        assert!(viewport(0., 360., 1.).is_none());
+    }
 
     #[test]
     fn accepts_http_and_https_addresses() {
