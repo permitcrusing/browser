@@ -19,7 +19,7 @@ GitHub Actions выполняет эти проверки на Windows.
 
 ## Прототип Servo и Slint
 
-[Экспериментальный прототип](prototypes/servo-slint/README.md) находится в отдельном Cargo workspace. Связка Servo 0.8.0 и Slint 1.16.1 прошла `cargo check --locked` на Windows x64. Прототип использует путь с чтением RGBA-кадра и передачей его в Slint.
+[Экспериментальный прототип](prototypes/servo-slint/README.md) находится в отдельном Cargo workspace. Связка Servo 0.8.0 и Slint 1.16.1 прошла `cargo check --locked`, полную сборку и тестовый запуск на Windows x64. Прототип использует путь с чтением RGBA-кадра и передачей его в Slint.
 
 ## Архитектура
 
