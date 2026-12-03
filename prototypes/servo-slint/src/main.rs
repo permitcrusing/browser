@@ -7,10 +7,10 @@ use std::{
 
 use dpi::PhysicalSize;
 use servo::{
-    DeviceIntPoint, DeviceIntRect, DevicePoint, InputEvent, MouseButton, MouseButtonAction,
-    MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent, RenderingContext, ServoBuilder,
-    SoftwareRenderingContext, WebView, WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent,
-    WheelMode,
+    Code, DeviceIntPoint, DeviceIntRect, DevicePoint, InputEvent, Key, KeyState, KeyboardEvent,
+    Location, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseLeftViewportEvent,
+    MouseMoveEvent, NamedKey, RenderingContext, ServoBuilder, SoftwareRenderingContext, WebView,
+    WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
 };
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode};
 
@@ -33,84 +33,115 @@ slint::slint! {
         callback page-button(float, float, bool);
         callback page-leave();
         callback page-wheel(float, float, float, float);
+        callback page-focus(bool);
+        callback page-key(KeyEvent, bool);
 
-        VerticalLayout {
-            HorizontalLayout {
-                padding: 8px;
-                spacing: 8px;
-                Button {
-                    text: "Back";
-                    enabled: root.can-go-back;
-                    clicked => { root.go-back(); }
-                }
-                Button {
-                    text: "Forward";
-                    enabled: root.can-go-forward;
-                    clicked => { root.go-forward(); }
-                }
-                Button {
-                    text: "Reload";
-                    clicked => { root.reload(); }
-                }
-                LineEdit {
-                    horizontal-stretch: 1;
-                    text <=> root.address;
-                    placeholder-text: "https://example.com";
-                    accepted => { root.navigate(self.text); }
-                }
-                Button {
-                    text: "Go";
-                    clicked => { root.navigate(root.address); }
+        FocusScope {
+            focus-on-click: false;
+            focus-on-tab-navigation: false;
+            capture-key-pressed(event) => {
+                if event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift
+                    && !event.modifiers.meta && event.text == "l" {
+                    address-field.focus();
+                    address-field.select-all();
+                    accept
+                } else {
+                    reject
                 }
             }
-            if root.navigation-error != "": Text {
-                text: root.navigation-error;
-            }
-            Rectangle {
-                vertical-stretch: 1;
-                clip: true;
-                TouchArea {
-                    width: min(parent.width, parent.height * 640 / 360);
-                    height: self.width * 360 / 640;
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    enabled: self.width > 0px && self.height > 0px;
-                    property <bool> left-down;
-                    property <float> page-x: self.mouse-x / max(self.width, 1px);
-                    property <float> page-y: self.mouse-y / max(self.height, 1px);
 
-                    changed has-hover => {
-                        if !self.has-hover { root.page-leave(); }
+            VerticalLayout {
+                HorizontalLayout {
+                    padding: 8px;
+                    spacing: 8px;
+                    Button {
+                        text: "Back";
+                        enabled: root.can-go-back;
+                        clicked => { root.go-back(); }
                     }
-                    pointer-event(event) => {
-                        if event.kind == PointerEventKind.move {
-                            root.page-move(self.page-x, self.page-y);
+                    Button {
+                        text: "Forward";
+                        enabled: root.can-go-forward;
+                        clicked => { root.go-forward(); }
+                    }
+                    Button {
+                        text: "Reload";
+                        clicked => { root.reload(); }
+                    }
+                    address-field := LineEdit {
+                        horizontal-stretch: 1;
+                        text <=> root.address;
+                        placeholder-text: "https://example.com";
+                        accepted => { root.navigate(self.text); }
+                    }
+                    Button {
+                        text: "Go";
+                        clicked => { root.navigate(root.address); }
+                    }
+                }
+                if root.navigation-error != "": Text {
+                    text: root.navigation-error;
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    clip: true;
+                    page-focus-scope := FocusScope {
+                        focus-on-click: false;
+                        focus-on-tab-navigation: false;
+                        changed has-focus => { root.page-focus(self.has-focus); }
+                        key-pressed(event) => {
+                            root.page-key(event, true);
+                            accept
                         }
-                        if event.button == PointerEventButton.left {
-                            if event.kind == PointerEventKind.down {
-                                self.left-down = true;
-                                root.page-button(self.page-x, self.page-y, true);
+                        key-released(event) => {
+                            root.page-key(event, false);
+                            accept
+                        }
+                        TouchArea {
+                            width: min(parent.width, parent.height * 640 / 360);
+                            height: self.width * 360 / 640;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            enabled: self.width > 0px && self.height > 0px;
+                            property <bool> left-down;
+                            property <float> page-x: self.mouse-x / max(self.width, 1px);
+                            property <float> page-y: self.mouse-y / max(self.height, 1px);
+
+                            changed has-hover => {
+                                if !self.has-hover { root.page-leave(); }
                             }
-                            if event.kind == PointerEventKind.up && self.left-down {
-                                self.left-down = false;
-                                root.page-button(self.page-x, self.page-y, false);
+                            pointer-event(event) => {
+                                if event.kind == PointerEventKind.move {
+                                    root.page-move(self.page-x, self.page-y);
+                                }
+                                if event.button == PointerEventButton.left {
+                                    if event.kind == PointerEventKind.down {
+                                        page-focus-scope.focus();
+                                        self.left-down = true;
+                                        root.page-button(self.page-x, self.page-y, true);
+                                    }
+                                    if event.kind == PointerEventKind.up && self.left-down {
+                                        self.left-down = false;
+                                        root.page-button(self.page-x, self.page-y, false);
+                                    }
+                                }
+                                if event.kind == PointerEventKind.cancel && self.left-down {
+                                    self.left-down = false;
+                                    root.page-button(-1, -1, false);
+                                }
+                            }
+                            scroll-event(event) => {
+                                root.page-wheel(self.page-x, self.page-y,
+                                    event.delta-x / max(self.width, 1px), event.delta-y / max(self.height, 1px));
+                                accept
+                            }
+                            Image {
+                                width: parent.width;
+                                height: parent.height;
+                                source: root.frame;
+                                image-fit: fill;
                             }
                         }
-                        if event.kind == PointerEventKind.cancel && self.left-down {
-                            self.left-down = false;
-                            root.page-button(-1, -1, false);
-                        }
-                    }
-                    scroll-event(event) => {
-                        root.page-wheel(self.page-x, self.page-y,
-                            event.delta-x / max(self.width, 1px), event.delta-y / max(self.height, 1px));
-                        accept
-                    }
-                    Image {
-                        width: parent.width;
-                        height: parent.height;
-                        source: root.frame;
-                        image-fit: fill;
                     }
                 }
             }
@@ -123,6 +154,7 @@ struct FrameReady {
     navigation_smoke: bool,
     smoke_reload: Cell<bool>,
     pointer_smoke: bool,
+    keyboard_smoke: bool,
     preview: slint::Weak<Preview>,
 }
 
@@ -160,6 +192,11 @@ impl WebViewDelegate for FrameReady {
             );
             let response = embedder_traits::WebResourceResponse::new(url).headers(headers);
             let mut intercepted = load.intercept(response);
+            if self.keyboard_smoke {
+                intercepted.send_body_data(KEYBOARD_PAGE.as_bytes().to_vec());
+                intercepted.finish();
+                return;
+            }
             if self.pointer_smoke {
                 intercepted.send_body_data(POINTER_PAGE.as_bytes().to_vec());
                 intercepted.finish();
@@ -190,11 +227,121 @@ enum SmokeStep {
     Reload,
     Click,
     Scroll,
+    Type,
+    Backspace,
     Complete,
 }
 
 const VIEW_WIDTH: u32 = 640;
 const VIEW_HEIGHT: u32 = 360;
+const KEYBOARD_PAGE: &str = r#"<!doctype html>
+<style>
+body { margin: 0 }
+input { box-sizing: border-box; width: 100%; height: 100vh; background: green; border: 0 }
+</style>
+<input oninput="this.style.background = this.value === 'a\u044f' ? 'purple' : this.value === 'a' ? 'orange' : 'green'">"#;
+
+fn servo_key(text: &str) -> Option<Key> {
+    use slint::platform::Key as SlintKey;
+    let key = [
+        (SlintKey::Backspace, NamedKey::Backspace),
+        (SlintKey::Delete, NamedKey::Delete),
+        (SlintKey::Return, NamedKey::Enter),
+        (SlintKey::Tab, NamedKey::Tab),
+        (SlintKey::Backtab, NamedKey::Tab),
+        (SlintKey::Escape, NamedKey::Escape),
+        (SlintKey::LeftArrow, NamedKey::ArrowLeft),
+        (SlintKey::RightArrow, NamedKey::ArrowRight),
+        (SlintKey::UpArrow, NamedKey::ArrowUp),
+        (SlintKey::DownArrow, NamedKey::ArrowDown),
+        (SlintKey::Home, NamedKey::Home),
+        (SlintKey::End, NamedKey::End),
+        (SlintKey::PageUp, NamedKey::PageUp),
+        (SlintKey::PageDown, NamedKey::PageDown),
+        (SlintKey::Control, NamedKey::Control),
+        (SlintKey::ControlR, NamedKey::Control),
+        (SlintKey::Shift, NamedKey::Shift),
+        (SlintKey::ShiftR, NamedKey::Shift),
+        (SlintKey::Alt, NamedKey::Alt),
+        (SlintKey::AltGr, NamedKey::AltGraph),
+        (SlintKey::Meta, NamedKey::Meta),
+        (SlintKey::MetaR, NamedKey::Meta),
+    ]
+    .into_iter()
+    .find_map(|(slint_key, servo_key)| {
+        let mut chars = text.chars();
+        (chars.next() == Some(char::from(slint_key)) && chars.next().is_none())
+            .then_some(Key::Named(servo_key))
+    });
+    key.or_else(|| {
+        (!text.is_empty()
+            && text
+                .chars()
+                .all(|c| !c.is_control() && !('\u{e000}'..='\u{f8ff}').contains(&c)))
+        .then(|| Key::Character(text.into()))
+    })
+}
+
+fn connect_page_keyboard(preview: &Preview, webview: &WebView) {
+    let focus_view = webview.clone();
+    preview.on_page_focus(move |focused| focus_view.set_focused(focused));
+    let keyboard_view = webview.clone();
+    preview.on_page_key(move |event, pressed| {
+        let Some(key) = servo_key(event.text.as_str()) else {
+            return;
+        };
+        let mut modifiers = Modifiers::empty();
+        modifiers.set(Modifiers::CONTROL, event.modifiers.control);
+        modifiers.set(Modifiers::SHIFT, event.modifiers.shift);
+        modifiers.set(Modifiers::ALT, event.modifiers.alt);
+        modifiers.set(Modifiers::META, event.modifiers.meta);
+        let state = if pressed {
+            KeyState::Down
+        } else {
+            KeyState::Up
+        };
+        keyboard_view.notify_input_event(InputEvent::Keyboard(KeyboardEvent::new_without_event(
+            state,
+            key,
+            Code::Unidentified,
+            Location::Standard,
+            modifiers,
+            event.repeat,
+            false,
+        )));
+    });
+}
+
+fn smoke_click(preview: &Preview) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let position = slint::LogicalPosition::new(320., 180.);
+    preview
+        .window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    preview
+        .window()
+        .dispatch_event(WindowEvent::PointerPressed {
+            position,
+            button: PointerEventButton::Left,
+        });
+    preview
+        .window()
+        .dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: PointerEventButton::Left,
+        });
+}
+
+fn smoke_key(preview: &Preview, text: slint::SharedString) {
+    use slint::platform::WindowEvent;
+    preview
+        .window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    preview
+        .window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
+}
+
 const POINTER_PAGE: &str = r#"<!doctype html>
 <style>
 body { margin: 0 }
@@ -262,9 +409,11 @@ fn web_address(input: &str) -> Option<url::Url> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let argument = std::env::args().nth(1);
     let pointer_smoke = argument.as_deref() == Some("--smoke-pointer");
-    let navigation_smoke = pointer_smoke || argument.as_deref() == Some("--smoke-navigation");
+    let keyboard_smoke = argument.as_deref() == Some("--smoke-keyboard");
+    let navigation_smoke =
+        pointer_smoke || keyboard_smoke || argument.as_deref() == Some("--smoke-navigation");
     let smoke = match argument.as_deref() {
-        Some("--smoke" | "--smoke-navigation" | "--smoke-pointer") => true,
+        Some("--smoke" | "--smoke-navigation" | "--smoke-pointer" | "--smoke-keyboard") => true,
         None => false,
         Some(_) => return Err(io::Error::other("Unrecognized argument").into()),
     };
@@ -283,6 +432,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         navigation_smoke,
         smoke_reload: Cell::new(false),
         pointer_smoke,
+        keyboard_smoke,
         preview: preview.as_weak(),
     });
     let webview = WebViewBuilder::new(&servo, context.clone())
@@ -291,6 +441,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build();
     webview.show();
     connect_page_pointer(&preview, &webview);
+    connect_page_keyboard(&preview, &webview);
 
     let navigation_view = webview.clone();
     let navigation_window = preview.as_weak();
@@ -366,24 +517,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 SmokeStep::Start if start_page => SmokeStep::Complete,
                 SmokeStep::Destination if destination && pointer_smoke => {
-                    use slint::platform::{PointerEventButton, WindowEvent};
-                    let position = slint::LogicalPosition::new(320., 180.);
-                    preview
-                        .window()
-                        .dispatch_event(WindowEvent::PointerMoved { position });
-                    preview
-                        .window()
-                        .dispatch_event(WindowEvent::PointerPressed {
-                            position,
-                            button: PointerEventButton::Left,
-                        });
-                    preview
-                        .window()
-                        .dispatch_event(WindowEvent::PointerReleased {
-                            position,
-                            button: PointerEventButton::Left,
-                        });
+                    smoke_click(&preview);
                     SmokeStep::Click
+                }
+                SmokeStep::Destination if destination && keyboard_smoke => {
+                    smoke_click(&preview);
+                    smoke_key(&preview, "a".into());
+                    smoke_key(&preview, "\u{044f}".into());
+                    SmokeStep::Type
+                }
+                SmokeStep::Type if pixel == Some([128, 0, 128, 255]) => {
+                    smoke_key(&preview, slint::platform::Key::Backspace.into());
+                    SmokeStep::Backspace
+                }
+                SmokeStep::Backspace if pixel == Some([255, 165, 0, 255]) => {
+                    use slint::platform::{Key, WindowEvent};
+                    let control = Key::Control.into();
+                    preview
+                        .window()
+                        .dispatch_event(WindowEvent::KeyPressed { text: control });
+                    smoke_key(&preview, "l".into());
+                    preview.window().dispatch_event(WindowEvent::KeyReleased {
+                        text: Key::Control.into(),
+                    });
+                    smoke_key(&preview, "z".into());
+                    if preview.get_address() == "z" {
+                        SmokeStep::Complete
+                    } else {
+                        return;
+                    }
                 }
                 SmokeStep::Click if pixel == Some([128, 0, 128, 255]) => {
                     preview.window().dispatch_event(
