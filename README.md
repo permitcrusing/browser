@@ -1,1 +1,27 @@
-# browser
+# ROUTE Browser
+
+ROUTE — проект браузера на Rust с движком Servo. Первая целевая платформа — Windows x64 (MSVC), затем Linux и macOS.
+
+В репозитории есть Cargo workspace и библиотека `route-core`. Она проверяет решение о маршруте для профиля. Режим обязательного прокси возвращает блокировку, когда прокси недоступен. Политика пока не подключена к сетевому стеку.
+
+## Сборка и тесты
+
+Нужны Rust 1.85+ и инструменты MSVC для Windows x64.
+
+```powershell
+cargo fmt --all -- --check
+cargo build --workspace --locked
+cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo test --workspace --locked
+```
+
+GitHub Actions выполняет эти проверки на Windows.
+
+## Архитектура
+
+- [Servo, Slint, Winit и WGPU](docs/adr/0001-engine-and-shell.md)
+- [Процессы, профили и сетевые политики](docs/adr/0002-processes-and-network.md)
+- [Route Vault](docs/adr/0003-route-vault.md)
+- [Модель угроз](docs/threat-model.md)
+
+Privacy Center, Network Inspector, изолированные контейнеры, загрузки, индивидуальные прокси и adblock-rust запланированы. Стандартные сочетания клавиш будут реализованы в оболочке. Поддержка расширений отложена.
