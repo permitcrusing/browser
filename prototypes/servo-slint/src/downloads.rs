@@ -156,10 +156,26 @@ impl PendingFile {
         let file = self.file.take().expect("pending file");
         file.sync_all()?;
         drop(file);
+        #[cfg(windows)]
+        {
+            let mut zone = File::create(zone_identifier(&self.temporary))?;
+            zone.write_all(INTERNET_ZONE)?;
+            zone.sync_all()?;
+        }
         // A hard link publishes a complete file and atomically refuses to replace an existing one.
         fs::hard_link(&self.temporary, &self.target)?;
         Ok(self.target.clone())
     }
+}
+
+#[cfg(windows)]
+const INTERNET_ZONE: &[u8] = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+
+#[cfg(windows)]
+fn zone_identifier(path: &Path) -> PathBuf {
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    stream.into()
 }
 
 impl Drop for PendingFile {
@@ -310,7 +326,10 @@ mod tests {
             let mut pending = PendingFile::create(&path, "test.bin")?;
             pending.file.as_mut().unwrap().write_all(b"complete")?;
             let temporary = pending.temporary.clone();
-            assert_eq!(fs::read(pending.commit()?)?, b"complete");
+            let saved = pending.commit()?;
+            assert_eq!(fs::read(&saved)?, b"complete");
+            #[cfg(windows)]
+            assert_eq!(fs::read(zone_identifier(&saved))?, INTERNET_ZONE);
             assert!(!temporary.exists());
             Ok(())
         })();
