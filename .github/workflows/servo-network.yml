@@ -94,5 +94,6 @@ jobs:
           ROUTE_SMOKE_EVENT_DRIVEN: "1"
         run: |
           for scenario in navigation pointer keyboard resize tabs; do
+            echo "Checking $scenario without a polling timer"
             xvfb-run -a servo-target/debug/route-servo-slint-spike "--smoke-$scenario"
           done

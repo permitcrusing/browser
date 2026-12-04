@@ -2129,6 +2129,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     preview.show()?;
+    if resize_smoke {
+        preview
+            .window()
+            .set_size(slint::LogicalSize::new(640., 420.));
+    }
     wake.wake();
     preview.window().with_winit_window(|window| {
         preview.set_system_dark(window.theme() == Some(winit::window::Theme::Dark));
