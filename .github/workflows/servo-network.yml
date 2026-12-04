@@ -85,3 +85,14 @@ jobs:
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: xvfb-run -a python prototypes/servo-slint/tests/smoke_network.py servo-target/debug/route-servo-slint-spike openssl
+
+
+      - name: Run event-driven browser input and layout checks
+        if: runner.os == 'Linux'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          ROUTE_SMOKE_EVENT_DRIVEN: "1"
+        run: |
+          for scenario in navigation pointer keyboard resize tabs; do
+            xvfb-run -a servo-target/debug/route-servo-slint-spike "--smoke-$scenario"
+          done

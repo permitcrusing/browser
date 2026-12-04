@@ -1367,7 +1367,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     preview.set_persistent_profile(profile_directory.is_some());
     preview.set_restore_tabs(restore_tabs.get());
     let event_driven_smoke =
-        network_smoke.is_some() && std::env::var("ROUTE_SMOKE_EVENT_DRIVEN").as_deref() == Ok("1");
+        smoke && std::env::var("ROUTE_SMOKE_EVENT_DRIVEN").as_deref() == Ok("1");
     let wake = ServoWake {
         window: preview.as_weak(),
         queued: Arc::new(AtomicBool::new(false)),
