@@ -93,8 +93,8 @@ slint::slint! {
         background: root.chrome;
         default-font-size: 13px;
         title: root.loading ? "ROUTE Browser — Loading…" : (root.private-window ? "ROUTE Browser — Private" : "ROUTE Browser — Servo preview");
-        preferred-width: 640px;
-        preferred-height: 420px;
+        preferred-width: 860px;
+        preferred-height: 560px;
         min-width: 440px;
         min-height: root.inspector-open ? 355px : 240px;
         out property <length> page-width: page-area.width;
@@ -102,6 +102,7 @@ slint::slint! {
         out property <length> page-top: page-area.y;
         out property <length> page-left: page-area.x;
         in property <image> frame;
+        in property <bool> new-tab-page: true;
         in-out property <bool> inspector-open;
         in-out property <bool> privacy-open;
         in-out property <bool> downloads-open;
@@ -555,6 +556,31 @@ slint::slint! {
                             }
                         }
                     }
+                    if root.new-tab-page: Rectangle {
+                        width: parent.width;
+                        height: parent.height;
+                        background: root.dark ? #181818 : #f7f7f5;
+                        VerticalLayout {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            alignment: center;
+                            spacing: 15px;
+                            Text {
+                                text: "ROUTE";
+                                color: root.ink;
+                                font-size: 41px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                            }
+                            ChromeButton {
+                                label: "Enter a web address";
+                                ink: root.ink;
+                                fill: root.selected;
+                                selected: true;
+                                clicked => { root.focus-address(); }
+                            }
+                        }
+                    }
                 }
                 Rectangle { height: 1px; background: root.line; }
                 HorizontalLayout {
@@ -621,6 +647,7 @@ fn is_loading(status: LoadStatus) -> bool {
 }
 
 fn update_address(preview: &Preview, url: Option<&url::Url>) {
+    preview.set_new_tab_page(url.is_none_or(|url| url.as_str() == START_PAGE));
     let address = url
         .filter(|url| web_address(url.as_str()).is_some())
         .map_or("", url::Url::as_str);
@@ -1752,7 +1779,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let back = preview.get_can_go_back();
             let forward = preview.get_can_go_forward();
             let address = preview.get_address();
-            let start_page = pixel == Some([0, 0, 128, 255]) && address.is_empty();
+            let start_page =
+                pixel == Some([0, 0, 128, 255]) && address.is_empty() && preview.get_new_tab_page();
             let destination = pixel == Some([0, 128, 0, 255]) && address == SMOKE_ADDRESS;
             smoke_step = match smoke_step {
                 SmokeStep::Start if start_page && (smoke_download || smoke_cancel_download) => {
