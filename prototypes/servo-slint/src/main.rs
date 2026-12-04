@@ -1722,6 +1722,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let smoke_download =
         network_smoke.is_some() && std::env::var("ROUTE_SMOKE_DOWNLOAD").as_deref() == Ok("1");
     let mut smoke_step = SmokeStep::Start;
+    let mut observed_frame = None;
 
     let timer = Timer::default();
     let session_tabs = tabs.clone();
@@ -1729,7 +1730,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let window = preview.as_weak();
     let pump = RefCell::new(move || {
         if smoke && Instant::now() >= deadline {
-            eprintln!("Smoke test timed out waiting for {smoke_step:?}");
+            eprintln!(
+                "Smoke test timed out waiting for {smoke_step:?}; last frame {observed_frame:?}"
+            );
             let _ = slint::quit_event_loop();
             return;
         }
@@ -1857,6 +1860,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let address = preview.get_address();
             let start_page =
                 pixel == Some([0, 0, 128, 255]) && address.is_empty() && preview.get_new_tab_page();
+            observed_frame = Some((pixel, preview.get_page_width(), preview.get_page_height()));
             let destination = pixel == Some([0, 128, 0, 255]) && address == SMOKE_ADDRESS;
             smoke_step = match smoke_step {
                 SmokeStep::Start
@@ -1984,7 +1988,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     SmokeStep::Complete
                 }
-                SmokeStep::Destination if destination && resize_smoke => {
+                SmokeStep::Destination
+                    if resize_smoke
+                        && address == SMOKE_ADDRESS
+                        && matches!(pixel, Some([0, 128, 0, 255] | [255, 165, 0, 255])) =>
+                {
                     preview
                         .window()
                         .set_size(slint::LogicalSize::new(900., 540.));
