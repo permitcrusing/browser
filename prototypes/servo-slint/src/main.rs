@@ -2,6 +2,7 @@ mod address;
 mod network_journal;
 mod network_smoke;
 mod profile;
+mod session;
 
 use std::{
     cell::{Cell, RefCell},
@@ -23,7 +24,7 @@ use slint::{
 };
 
 slint::slint! {
-    import { Button, LineEdit, ScrollView } from "std-widgets.slint";
+    import { Button, CheckBox, LineEdit, ScrollView } from "std-widgets.slint";
     export component Preview inherits Window {
         title: root.loading ? "ROUTE Browser — Loading…" : "ROUTE Browser — Servo preview";
         preferred-width: 640px;
@@ -34,6 +35,15 @@ slint::slint! {
         out property <length> page-height: page-area.height;
         in property <image> frame;
         in-out property <bool> inspector-open;
+        in-out property <bool> privacy-open;
+        in property <string> current-profile;
+        in property <bool> persistent-profile;
+        in property <bool> restore-tabs;
+        in property <bool> clearing-cookies;
+        in-out property <string> privacy-message;
+        callback set-restore-tabs(bool);
+        callback clear-cookies();
+        callback clear-http-cache();
         in property <[string]> request-rows;
         callback refresh-inspector();
         callback clear-inspector();
@@ -152,7 +162,18 @@ slint::slint! {
                     Button {
                         text: "Network";
                         primary: root.inspector-open;
-                        clicked => { root.inspector-open = !root.inspector-open; }
+                        clicked => {
+                            root.inspector-open = !root.inspector-open;
+                            if root.inspector-open { root.privacy-open = false; }
+                        }
+                    }
+                    Button {
+                        text: "Privacy";
+                        primary: root.privacy-open;
+                        clicked => {
+                            root.privacy-open = !root.privacy-open;
+                            if root.privacy-open { root.inspector-open = false; }
+                        }
                     }
                 }
                 HorizontalLayout {
@@ -185,6 +206,36 @@ slint::slint! {
                 }
                 if root.navigation-error != "": Text {
                     text: root.navigation-error;
+                }
+                if root.privacy-open: VerticalLayout {
+                    padding: 8px;
+                    spacing: 6px;
+                    Text {
+                        text: "Privacy Center · " + root.current-profile;
+                        font-weight: 600;
+                    }
+                    CheckBox {
+                        text: "Restore tabs on next launch";
+                        enabled: root.persistent-profile;
+                        checked: root.restore-tabs;
+                        toggled => { root.set-restore-tabs(self.checked); }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Button {
+                            text: "Clear cookies";
+                            enabled: !root.clearing-cookies;
+                            clicked => { root.clear-cookies(); }
+                        }
+                        Button {
+                            text: "Clear HTTP cache";
+                            clicked => { root.clear-http-cache(); }
+                        }
+                    }
+                    Text {
+                        text: root.privacy-message != "" ? root.privacy-message : "Clearing cookies may sign you out.";
+                        overflow: elide;
+                    }
                 }
                 if root.inspector-open: VerticalLayout {
                     height: 140px;
@@ -339,13 +390,14 @@ fn update_address(preview: &Preview, url: Option<&url::Url>) {
 fn build_tab(
     servo: &servo::Servo,
     ready: Rc<FrameReady>,
+    url: Option<url::Url>,
 ) -> Result<WebView, Box<dyn std::error::Error>> {
     let context = Rc::new(
         SoftwareRenderingContext::new(PhysicalSize::new(1, 1))
             .map_err(|error| io::Error::other(format!("{error:?}")))?,
     );
     let view = WebViewBuilder::new(servo, context)
-        .url(url::Url::parse(START_PAGE)?)
+        .url(url.unwrap_or(url::Url::parse(START_PAGE)?))
         .delegate(ready)
         .build();
     Ok(view)
@@ -520,6 +572,7 @@ enum SmokeStep {
     Reload,
     FunctionReload,
     Network,
+    ClearCookies,
     NewTab,
     SecondTab,
     FirstTab,
@@ -813,6 +866,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let frame_seen = received_frame.clone();
     let deadline = Instant::now() + Duration::from_secs(30);
     let preview = Preview::new()?;
+    let profile_directory = profile
+        .as_ref()
+        .map(|profile| profile.directory().to_owned());
+    let saved_session = profile_directory
+        .as_deref()
+        .map(session::Session::load)
+        .transpose();
+    let saved_session = match saved_session {
+        Ok(saved) => saved.flatten(),
+        Err(error) => {
+            preview.set_privacy_message(format!("Saved tabs could not be read: {error}").into());
+            None
+        }
+    };
+    let restore_tabs = Rc::new(Cell::new(saved_session.is_some()));
+    preview.set_current_profile(
+        profile_name
+            .as_deref()
+            .unwrap_or("Temporary profile")
+            .into(),
+    );
+    preview.set_persistent_profile(profile_directory.is_some());
+    preview.set_restore_tabs(restore_tabs.get());
     let tabs = SharedTabs::default();
     let servo = ServoBuilder::default()
         .opts(opts)
@@ -833,11 +909,76 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         resize_smoke,
         preview: preview.as_weak(),
     });
-    let first_tab = build_tab(&servo, ready.clone())?;
-    tabs.borrow_mut().views.push(first_tab);
+    let session = saved_session.unwrap_or_default();
+    let mut initial_tabs = session.tabs;
+    if initial_tabs.is_empty() {
+        initial_tabs.push(None);
+    }
+    let views = initial_tabs
+        .into_iter()
+        .map(|url| build_tab(&servo, ready.clone(), url))
+        .collect::<Result<Vec<_>, _>>()?;
+    *tabs.borrow_mut() = Tabs {
+        active: session.active.min(views.len() - 1),
+        views,
+    };
     show_active(&preview, &tabs, &ready, None);
     connect_page_pointer(&preview, &tabs);
     connect_page_keyboard(&preview, &tabs);
+
+    let privacy_window = preview.as_weak();
+    let restore_setting = restore_tabs.clone();
+    let restore_directory = profile_directory.clone();
+    preview.on_set_restore_tabs(move |enabled| {
+        let (Some(window), Some(directory)) =
+            (privacy_window.upgrade(), restore_directory.as_deref())
+        else {
+            return;
+        };
+        if !enabled {
+            if let Err(error) = session::Session::clear(directory) {
+                window.set_restore_tabs(restore_setting.get());
+                window.set_privacy_message(
+                    format!("Saved tabs could not be cleared: {error}").into(),
+                );
+                return;
+            }
+        }
+        restore_setting.set(enabled);
+        window.set_restore_tabs(enabled);
+        window.set_privacy_message("".into());
+    });
+
+    let cookies_servo = servo.clone();
+    let cookies_window = preview.as_weak();
+    preview.on_clear_cookies(move || {
+        let Some(window) = cookies_window.upgrade() else {
+            return;
+        };
+        window.set_clearing_cookies(true);
+        window.set_privacy_message("Clearing cookies…".into());
+        let done_window = cookies_window.clone();
+        cookies_servo
+            .site_data_manager()
+            .clear_cookies(Some(Box::new(move || {
+                if let Some(window) = done_window.upgrade() {
+                    window.set_clearing_cookies(false);
+                    window.set_privacy_message("Profile cookies cleared.".into());
+                }
+            })));
+    });
+    if network_smoke.as_ref().is_some_and(|test| test.save_session) {
+        preview.invoke_set_restore_tabs(true);
+    }
+
+    let cache_servo = servo.clone();
+    let cache_window = preview.as_weak();
+    preview.on_clear_http_cache(move || {
+        cache_servo.network_manager().clear_cache();
+        if let Some(window) = cache_window.upgrade() {
+            window.set_privacy_message("HTTP cache clear requested.".into());
+        }
+    });
 
     let inspector = ready.clone();
     let inspector_window = preview.as_weak();
@@ -865,7 +1006,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let Some(window) = new_tab_window.upgrade() else {
             return;
         };
-        let view = match build_tab(&new_tab_servo, new_tab_ready.clone()) {
+        let view = match build_tab(&new_tab_servo, new_tab_ready.clone(), None) {
             Ok(view) => view,
             Err(error) => {
                 window.set_navigation_error(format!("Could not open tab: {error}").into());
@@ -913,6 +1054,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let removed = {
             let mut tabs = close_tabs.borrow_mut();
             if tabs.views.len() <= 1 {
+                tabs.views.clear();
                 let _ = slint::quit_event_loop();
                 return;
             }
@@ -967,6 +1109,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut smoke_step = SmokeStep::Start;
 
     let timer = Timer::default();
+    let session_tabs = tabs.clone();
     let window = preview.as_weak();
     timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
         if smoke && Instant::now() >= deadline {
@@ -1001,6 +1144,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ready.refresh_inspector(&preview);
         }
         let Some((size, _)) = viewport else { return };
+        if matches!(smoke_step, SmokeStep::ClearCookies) && !preview.get_clearing_cookies() {
+            let test = network_smoke.as_ref().expect("cookie clearing test");
+            ready.smoke_saw_loading.set(false);
+            preview.set_inspector_open(true);
+            preview.invoke_navigate(test.input.as_str().into());
+            smoke_step = SmokeStep::Network;
+        }
         if !ready.dirty.replace(false) {
             return;
         }
@@ -1033,7 +1183,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let start_page = pixel == Some([0, 0, 128, 255]) && address.is_empty();
             let destination = pixel == Some([0, 128, 0, 255]) && address == SMOKE_ADDRESS;
             smoke_step = match smoke_step {
-                SmokeStep::Start if start_page && network_smoke.is_some() => {
+                SmokeStep::Start
+                    if network_smoke
+                        .as_ref()
+                        .is_some_and(|test| test.restore_session)
+                        && pixel == Some([0, 128, 0, 255])
+                        && !preview.get_loading() =>
+                {
+                    let test = network_smoke.as_ref().expect("restore test");
+                    if address == test.url.as_str() {
+                        SmokeStep::Complete
+                    } else {
+                        return;
+                    }
+                }
+                SmokeStep::Start
+                    if start_page
+                        && network_smoke
+                            .as_ref()
+                            .is_some_and(|test| test.clear_cookies) =>
+                {
+                    preview.invoke_clear_cookies();
+                    SmokeStep::ClearCookies
+                }
+                SmokeStep::Start
+                    if start_page
+                        && network_smoke
+                            .as_ref()
+                            .is_some_and(|test| !test.restore_session) =>
+                {
                     let test = network_smoke.as_ref().expect("checked network smoke");
                     ready.smoke_saw_loading.set(false);
                     preview.set_inspector_open(true);
@@ -1241,6 +1419,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let result = preview.run();
     timer.stop();
     result?;
+    if restore_tabs.get() {
+        if let Some(directory) = profile_directory.as_deref() {
+            let tabs = session_tabs.borrow();
+            session::Session::from_open_tabs(
+                tabs.views.iter().map(WebView::url).collect(),
+                tabs.active,
+            )
+            .save(directory)?;
+        }
+    }
     if smoke && received_frame.get().is_none() {
         return Err(io::Error::other("Servo did not deliver the expected HTML frame").into());
     }

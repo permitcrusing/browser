@@ -33,6 +33,8 @@ class Origin(http.server.BaseHTTPRequestHandler):
             "/seed": "",
             "/other-profile": "",
             "/same-profile": PROFILE_COOKIE,
+            "/after-clear": "",
+            "/restored": "",
         }.get(path)
 
         if expected is None or cookie != expected:
@@ -142,9 +144,9 @@ def certificates(work, openssl):
     )
 
 
-def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False):
+def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False, session=None, clear_cookies=False):
     env = os.environ.copy()
-    for key in ("ROUTE_SMOKE_CA", "ROUTE_SMOKE_PROXY", "ROUTE_SMOKE_PROFILE"):
+    for key in ("ROUTE_SMOKE_CA", "ROUTE_SMOKE_PROXY", "ROUTE_SMOKE_PROFILE", "ROUTE_SMOKE_SESSION", "ROUTE_SMOKE_CLEAR_COOKIES"):
         env.pop(key, None)
     env["LOCALAPPDATA"] = str(work)
     if ca is not None:
@@ -153,6 +155,11 @@ def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False):
         env["ROUTE_SMOKE_PROXY"] = proxy
     if profile is not None:
         env["ROUTE_SMOKE_PROFILE"] = profile
+
+    if session is not None:
+        env["ROUTE_SMOKE_SESSION"] = session
+    if clear_cookies:
+        env["ROUTE_SMOKE_CLEAR_COOKIES"] = "1"
 
     mode = "--smoke-network-failure" if fail else "--smoke-network"
     subprocess.run([exe, mode, url], env=env, check=True, timeout=45)
@@ -181,6 +188,15 @@ def main(exe, openssl):
             check(origin.requests[-3:] == [
                 ("/seed", ""), ("/other-profile", ""), ("/same-profile", PROFILE_COOKIE),
             ], "persistent cookie survived restart and stayed within its named profile")
+
+            browser(exe, http_url + "/after-clear", work, profile="personal", clear_cookies=True)
+            check(origin.requests[-1] == ("/after-clear", ""),
+                  "Privacy Center cleared persistent cookies from the active profile")
+
+            browser(exe, http_url + "/restored", work, profile="session-check", session="save")
+            browser(exe, http_url + "/restored", work, profile="session-check", session="restore")
+            check(origin.requests[-2:] == [("/restored", ""), ("/restored", "")],
+                  "opted-in profile restored its last tab after restart")
 
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(work / "site.pem", work / "site.key")

@@ -8,6 +8,9 @@ pub struct NetworkSmoke {
     pub url: Url,
     pub input: String,
     pub expect_failure: bool,
+    pub save_session: bool,
+    pub restore_session: bool,
+    pub clear_cookies: bool,
 }
 
 impl NetworkSmoke {
@@ -43,6 +46,9 @@ impl NetworkSmoke {
             url,
             expect_failure,
             input: address.into(),
+            save_session: env::var("ROUTE_SMOKE_SESSION").as_deref() == Ok("save"),
+            restore_session: env::var("ROUTE_SMOKE_SESSION").as_deref() == Ok("restore"),
+            clear_cookies: env::var("ROUTE_SMOKE_CLEAR_COOKIES").as_deref() == Ok("1"),
         })
     }
 }
