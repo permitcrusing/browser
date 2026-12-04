@@ -1,5 +1,6 @@
 mod adblocker;
 mod address;
+mod downloads;
 mod ime;
 mod network_journal;
 mod network_smoke;
@@ -45,6 +46,11 @@ slint::slint! {
         in property <image> frame;
         in-out property <bool> inspector-open;
         in-out property <bool> privacy-open;
+        in-out property <bool> downloads-open;
+        in-out property <string> download-address;
+        in property <[string]> download-rows;
+        in property <string> download-message;
+        callback start-download(string);
         in property <string> current-profile;
         in property <bool> private-window;
         callback open-private();
@@ -197,7 +203,7 @@ slint::slint! {
                         primary: root.inspector-open;
                         clicked => {
                             root.inspector-open = !root.inspector-open;
-                            if root.inspector-open { root.privacy-open = false; }
+                            if root.inspector-open { root.privacy-open = false; root.downloads-open = false; }
                         }
                     }
                     Button {
@@ -205,7 +211,15 @@ slint::slint! {
                         primary: root.privacy-open;
                         clicked => {
                             root.privacy-open = !root.privacy-open;
-                            if root.privacy-open { root.inspector-open = false; }
+                            if root.privacy-open { root.inspector-open = false; root.downloads-open = false; }
+                        }
+                    }
+                    Button {
+                        text: "Downloads";
+                        primary: root.downloads-open;
+                        clicked => {
+                            root.downloads-open = !root.downloads-open;
+                            if root.downloads-open { root.privacy-open = false; root.inspector-open = false; }
                         }
                     }
                 }
@@ -239,6 +253,41 @@ slint::slint! {
                 }
                 if root.navigation-error != "": Text {
                     text: root.navigation-error;
+                }
+                if root.downloads-open: VerticalLayout {
+                    height: 148px;
+                    padding: 8px;
+                    spacing: 4px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit {
+                            text <=> root.download-address;
+                            horizontal-stretch: 1;
+                            placeholder-text: "File URL";
+                            enabled: root.persistent-profile;
+                            accepted => { root.start-download(self.text); }
+                        }
+                        Button {
+                            text: "Download";
+                            enabled: root.persistent-profile;
+                            clicked => { root.start-download(root.download-address); }
+                        }
+                    }
+                    Text {
+                        text: root.download-message;
+                        overflow: elide;
+                    }
+                    ScrollView {
+                        horizontal-scrollbar-policy: always-off;
+                        viewport-height: root.download-rows.length * 22px;
+                        for row[index] in root.download-rows: Text {
+                            y: index * 22px;
+                            width: parent.width;
+                            height: 22px;
+                            text: row;
+                            overflow: elide;
+                        }
+                    }
                 }
                 if root.privacy-open: VerticalLayout {
                     padding: 8px;
@@ -707,6 +756,7 @@ enum SmokeStep {
     FunctionReload,
     Network,
     ClearCookies,
+    Download,
     NewTab,
     SecondTab,
     FirstTab,
@@ -1172,6 +1222,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
+    let downloads = Rc::new(RefCell::new(downloads::Downloads::default()));
+    let download_rows = Rc::new(VecModel::<SharedString>::default());
+    preview.set_download_rows(ModelRc::from(download_rows.clone()));
+    let download_directory = profile_directory
+        .as_ref()
+        .map(|directory| directory.join("downloads"));
+    if let Some(directory) = &download_directory {
+        downloads::clean_partial(directory);
+    }
+    preview.set_download_message(match &download_directory {
+        Some(directory) => format!("Save to {}", directory.display()).into(),
+        None => "Open a persistent profile to save files.".into(),
+    });
+    let download_window = preview.as_weak();
+    let start_downloads = downloads.clone();
+    let start_rows = download_rows.clone();
+    preview.on_start_download(move |value| {
+        let (Some(window), Some(directory)) =
+            (download_window.upgrade(), download_directory.as_ref())
+        else {
+            return;
+        };
+        let Some(url) = web_address(value.as_str()) else {
+            window.set_download_message("Enter an HTTP(S) file address.".into());
+            return;
+        };
+        match start_downloads.borrow_mut().start(url, directory.clone()) {
+            Ok((id, name)) => {
+                if start_rows.row_count() == 100 {
+                    start_rows.remove(0);
+                }
+                start_rows.push(format!("#{id} Downloading {name}").into());
+                window.set_download_message("Download started.".into());
+            }
+            Err(error) => window.set_download_message(error.to_string().into()),
+        }
+    });
+
     let cookies_servo = servo.clone();
     let cookies_window = preview.as_weak();
     preview.on_clear_cookies(move || {
@@ -1356,6 +1444,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
+    let smoke_download =
+        network_smoke.is_some() && std::env::var("ROUTE_SMOKE_DOWNLOAD").as_deref() == Ok("1");
     let mut smoke_step = SmokeStep::Start;
 
     let timer = Timer::default();
@@ -1371,6 +1461,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let Some(preview) = window.upgrade() else {
             return;
         };
+        for update in downloads.borrow_mut().updates() {
+            let id = update.id;
+            let prefix = format!("#{id} ");
+            let (label, saved) = match update.result {
+                downloads::ResultState::Saved(path) => {
+                    (format!("{prefix}Saved {}", path.display()), true)
+                }
+                downloads::ResultState::Failed(error) => (format!("{prefix}{error}"), false),
+            };
+            if let Some(index) = download_rows
+                .iter()
+                .position(|row| row.as_str().starts_with(&prefix))
+            {
+                download_rows.set_row_data(index, label.clone().into());
+            }
+            preview.set_download_message(label.into());
+            if matches!(smoke_step, SmokeStep::Download) {
+                if saved
+                    == !network_smoke
+                        .as_ref()
+                        .is_some_and(|test| test.expect_failure)
+                {
+                    frame_seen.set(Some(()));
+                }
+                let _ = slint::quit_event_loop();
+                return;
+            }
+        }
         let Some(webview) = tabs.borrow().active() else {
             return;
         };
@@ -1433,6 +1551,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let start_page = pixel == Some([0, 0, 128, 255]) && address.is_empty();
             let destination = pixel == Some([0, 128, 0, 255]) && address == SMOKE_ADDRESS;
             smoke_step = match smoke_step {
+                SmokeStep::Start if start_page && smoke_download => {
+                    let test = network_smoke.as_ref().expect("download test");
+                    preview.invoke_start_download(test.input.as_str().into());
+                    SmokeStep::Download
+                }
                 SmokeStep::Start
                     if network_smoke
                         .as_ref()

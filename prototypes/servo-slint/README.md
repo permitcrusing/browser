@@ -47,3 +47,12 @@ cargo +1.100.0 run --manifest-path prototypes/servo-slint/Cargo.toml --locked --
 Workflow **Servo network integration** собирает и тестирует прототип на Windows и Linux. Сетевой сценарий использует Linux с Xvfb и Mesa: хостинг Windows CI не предоставляет расширение WGL, нужное Servo. Сценарий запускает браузер против временных HTTP(S)-серверов и CONNECT-прокси на loopback. У тестовых серверов собственный CA, который браузер получает только в тестовом режиме. Проверяются прямой HTTP, прямой HTTPS с адресом без схемы, прохождение TLS через прокси, отсутствие прямого запроса после отказа или недоступности прокси, сохранение cookie между запусками одного профиля и отсутствие этого cookie в другом профиле. Сценарий также проверяет, что запрос появляется в Network Inspector, а параметр URL остаётся за пределами записи. Данные и тестовые сертификаты хранятся во временном каталоге.
 
 Windows CI публикует исполняемый файл **ROUTE-Browser-Windows-x64**. Отдельный macOS workflow собирает экспериментальный неподписанный архив. Linux и macOS используют стандартные каталоги данных пользователя для своих профилей.
+
+## Downloads
+
+In a persistent profile, open **Downloads**, enter an HTTP(S) URL and select **Download**.
+Completed files appear in the profile's `downloads` directory with a unique prefix.
+The download connection uses Servo's HTTP connector and does not send page cookies.
+The panel supports up to three concurrent transfers, each up to 256 MiB or 120 seconds.
+Incomplete transfers are removed and existing files are preserved. The profile disk must support hard links.
+Private windows disable the panel's save operation. Page-initiated downloads and authenticated downloads are pending.

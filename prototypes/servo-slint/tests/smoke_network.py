@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 
 GREEN = b"<!doctype html><body style='background:green'>Network test</body>"
+DOWNLOAD_CONTENT = b"ROUTE download test"
 PROFILE_COOKIE = "route-profile=personal"
 
 
@@ -24,6 +25,21 @@ class Origin(http.server.BaseHTTPRequestHandler):
         cookie = self.headers.get("Cookie", "")
         path = urlsplit(self.path).path
         self.server.requests.append((path, cookie))
+        if path.startswith("/download-"):
+            if cookie or path == "/download-missing.bin":
+                self.send_error(404)
+                return
+            if path == "/download-redirect.bin":
+                self.send_response(302)
+                self.send_header("Location", "/download-file.bin")
+                self.end_headers()
+                return
+            self.send_response(206 if path == "/download-partial.bin" else 200)
+            length = len(DOWNLOAD_CONTENT) + (10 if path == "/download-interrupted.bin" else 0)
+            self.send_header("Content-Length", str(length))
+            self.end_headers()
+            self.wfile.write(DOWNLOAD_CONTENT)
+            return
         expected = {
             "/http": "",
             "/https": "",
@@ -155,9 +171,9 @@ def certificates(work, openssl):
     )
 
 
-def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False, session=None, clear_cookies=False, private=False):
+def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False, session=None, clear_cookies=False, private=False, download=False):
     env = os.environ.copy()
-    for key in ("ROUTE_SMOKE_CA", "ROUTE_SMOKE_PROXY", "ROUTE_SMOKE_PROFILE", "ROUTE_SMOKE_SESSION", "ROUTE_SMOKE_CLEAR_COOKIES", "ROUTE_SMOKE_PRIVATE"):
+    for key in ("ROUTE_SMOKE_CA", "ROUTE_SMOKE_PROXY", "ROUTE_SMOKE_PROFILE", "ROUTE_SMOKE_SESSION", "ROUTE_SMOKE_CLEAR_COOKIES", "ROUTE_SMOKE_PRIVATE", "ROUTE_SMOKE_DOWNLOAD"):
         env.pop(key, None)
     env["LOCALAPPDATA"] = env["XDG_DATA_HOME"] = str(work)
     if ca is not None:
@@ -173,6 +189,9 @@ def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False, se
         env["ROUTE_SMOKE_PRIVATE"] = "1"
     if clear_cookies:
         env["ROUTE_SMOKE_CLEAR_COOKIES"] = "1"
+
+    if download:
+        env["ROUTE_SMOKE_DOWNLOAD"] = "1"
 
     mode = "--smoke-network-failure" if fail else "--smoke-network"
     subprocess.run([exe, mode, url], env=env, check=True, timeout=45)
@@ -223,6 +242,17 @@ def main(exe, openssl):
             check(origin.requests[-1] == ("/ad-check", "")
                   and all(path != "/blocked.js" for path, _ in origin.requests),
                   "adblock-rust blocked the script before any request reached the origin")
+
+            download_dir = work / "ROUTE Browser" / "profiles" / "profile-download-check" / "downloads"
+            browser(exe, http_url + "/download-redirect.bin", work, profile="download-check", download=True)
+            saved = sorted(download_dir.iterdir())
+            check(len(saved) == 1 and saved[0].read_bytes() == DOWNLOAD_CONTENT
+                  and origin.requests[-2:] == [("/download-redirect.bin", ""), ("/download-file.bin", "")],
+                  "explicit download followed a redirect and saved complete bytes without cookies")
+            for error in ("missing", "partial", "interrupted"):
+                browser(exe, f"{http_url}/download-{error}.bin", work,
+                        profile="download-check", download=True, fail=True)
+                check(sorted(download_dir.iterdir()) == saved, f"{error} download left no incomplete file")
 
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(work / "site.pem", work / "site.key")

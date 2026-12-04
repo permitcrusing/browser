@@ -9,6 +9,10 @@ slint = { version = "=1.16.1", default-features = false, features = ["std", "com
 dpi = "0.1"
 url = "2"
 http = "1"
+http-body-util = "=0.1.5"
+hyper = "=1.13.0"
+servo-net = "=0.8.0"
+tokio = { version = "=1.54.1", features = ["rt", "net", "time"] }
 adblock = "=0.13.6"
 servo-embedder-traits = "=0.8.0"
 
