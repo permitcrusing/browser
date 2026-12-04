@@ -13,6 +13,10 @@ use std::{
     collections::HashMap,
     io,
     rc::{Rc, Weak},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -20,10 +24,10 @@ use address::web_address;
 use dpi::PhysicalSize;
 use servo::{
     Code, DeviceIntPoint, DeviceIntRect, DevicePoint, EmbedderControl, EmbedderControlId,
-    InputEvent, Key, KeyState, KeyboardEvent, LoadStatus, Location, Modifiers, MouseButton,
-    MouseButtonAction, MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent, NamedKey,
-    ServoBuilder, SoftwareRenderingContext, WebView, WebViewBuilder, WebViewDelegate, WebViewId,
-    WheelDelta, WheelEvent, WheelMode,
+    EventLoopWaker, InputEvent, Key, KeyState, KeyboardEvent, LoadStatus, Location, Modifiers,
+    MouseButton, MouseButtonAction, MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent,
+    NamedKey, ServoBuilder, SoftwareRenderingContext, WebView, WebViewBuilder, WebViewDelegate,
+    WebViewId, WheelDelta, WheelEvent, WheelMode,
 };
 use slint::{
     Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel,
@@ -101,6 +105,10 @@ slint::slint! {
         out property <length> page-height: page-area.height;
         out property <length> page-top: page-area.y;
         out property <length> page-left: page-area.x;
+        callback request-pump();
+        callback pump();
+        changed page-width => { root.request-pump(); }
+        changed page-height => { root.request-pump(); }
         in property <image> frame;
         in property <bool> new-tab-page: true;
         in-out property <bool> inspector-open;
@@ -610,6 +618,35 @@ slint::slint! {
     }
 }
 
+#[derive(Clone)]
+struct ServoWake {
+    window: slint::Weak<Preview>,
+    queued: Arc<AtomicBool>,
+}
+
+impl EventLoopWaker for ServoWake {
+    fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+        Box::new(self.clone())
+    }
+
+    fn wake(&self) {
+        if self.queued.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let queued = self.queued.clone();
+        if self
+            .window
+            .upgrade_in_event_loop(move |window| {
+                queued.store(false, Ordering::Release);
+                window.invoke_pump();
+            })
+            .is_err()
+        {
+            self.queued.store(false, Ordering::Release);
+        }
+    }
+}
+
 #[derive(Default)]
 struct Tabs {
     views: Vec<WebView>,
@@ -694,6 +731,7 @@ fn show_active(
     preview.set_can_go_forward(next.can_go_forward());
     update_tab_strip(preview, &tabs.borrow());
     ready.dirty.set(true);
+    preview.invoke_request_pump();
     ready.refresh_inspector(preview);
     ready.update_ime(preview);
 }
@@ -1014,6 +1052,11 @@ fn connect_page_keyboard(preview: &Preview, tabs: &SharedTabs, ready: &Rc<FrameR
     let mut last_ime_view = None;
     let mut composition = ime::Composition::default();
     preview.window().on_winit_window_event(move |_, event| {
+        if matches!(event, winit::event::WindowEvent::ScaleFactorChanged { .. }) {
+            if let Some(window) = ime_window.upgrade() {
+                window.invoke_request_pump();
+            }
+        }
         if let winit::event::WindowEvent::ThemeChanged(theme) = event {
             if let Some(window) = ime_window.upgrade() {
                 window.set_system_dark(*theme == winit::window::Theme::Dark);
@@ -1318,10 +1361,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     preview.set_persistent_profile(profile_directory.is_some());
     preview.set_restore_tabs(restore_tabs.get());
+    let event_driven_smoke =
+        network_smoke.is_some() && std::env::var("ROUTE_SMOKE_EVENT_DRIVEN").as_deref() == Ok("1");
+    let wake = ServoWake {
+        window: preview.as_weak(),
+        queued: Arc::new(AtomicBool::new(false)),
+    };
+    let ui_wake = wake.clone();
+    preview.on_request_pump(move || ui_wake.wake());
     let tabs = SharedTabs::default();
     let servo = ServoBuilder::default()
         .opts(opts)
         .preferences(prefs)
+        .event_loop_waker(Box::new(wake.clone()))
         .build();
     let adblock = match adblocker::AdBlocker::load(profile_directory.as_deref()) {
         Ok(adblock) => adblock,
@@ -1447,6 +1499,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     preview.on_cancel_downloads(move || cancel_downloads.borrow_mut().cancel_all());
     let start_downloads = downloads.clone();
     let start_rows = download_rows.clone();
+    let download_wake = wake.clone();
     preview.on_start_download(move |value| {
         let (Some(window), Some(directory)) =
             (download_window.upgrade(), download_directory.as_ref())
@@ -1457,7 +1510,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             window.set_download_message("Enter an HTTP(S) file address.".into());
             return;
         };
-        match start_downloads.borrow_mut().start(url, directory.clone()) {
+        let wake = download_wake.clone();
+        match start_downloads
+            .borrow_mut()
+            .start(url, directory.clone(), move || wake.wake())
+        {
             Ok((id, name)) => {
                 if start_rows.row_count() == 100 {
                     start_rows.remove(0);
@@ -1662,7 +1719,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let timer = Timer::default();
     let session_tabs = tabs.clone();
     let window = preview.as_weak();
-    timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
+    let pump = RefCell::new(move || {
         if smoke && Instant::now() >= deadline {
             eprintln!("Smoke test timed out waiting for {smoke_step:?}");
             let _ = slint::quit_event_loop();
@@ -1731,8 +1788,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         if let Some((size, scale)) = viewport {
             let mut hidpi = webview.hidpi_scale_factor();
-            hidpi.0 = scale;
-            webview.set_hidpi_scale_factor(hidpi);
+            if hidpi.0 != scale {
+                hidpi.0 = scale;
+                webview.set_hidpi_scale_factor(hidpi);
+            }
             if context.size() != size {
                 webview.resize(size);
             }
@@ -1755,6 +1814,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         webview.paint();
+        if !smoke && preview.get_new_tab_page() {
+            return;
+        }
         let bounds = DeviceIntRect::new(
             DeviceIntPoint::origin(),
             DeviceIntPoint::new(size.width as i32, size.height as i32),
@@ -1765,6 +1827,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 frame.width(),
                 frame.height(),
             );
+            if !smoke {
+                preview.set_frame(Image::from_rgba8(buffer));
+                return;
+            }
             let pixel = frame
                 .get_pixel_checked(
                     size.width.saturating_sub(12),
@@ -1772,9 +1838,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
                 .map(|p| p.0);
             preview.set_frame(Image::from_rgba8(buffer));
-            if !smoke {
-                return;
-            }
 
             let back = preview.get_can_go_back();
             let forward = preview.get_can_go_forward();
@@ -2034,7 +2097,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
+    preview.on_pump(move || (pump.borrow_mut())());
+    if smoke && !event_driven_smoke {
+        let smoke_window = preview.as_weak();
+        timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
+            if let Some(window) = smoke_window.upgrade() {
+                window.invoke_pump();
+            }
+        });
+    } else if event_driven_smoke {
+        let checked = received_frame.clone();
+        Timer::single_shot(Duration::from_secs(30), move || {
+            if checked.get().is_none() {
+                let _ = slint::quit_event_loop();
+            }
+        });
+    }
     preview.show()?;
+    wake.wake();
     preview.window().with_winit_window(|window| {
         preview.set_system_dark(window.theme() == Some(winit::window::Theme::Dark));
     });

@@ -46,7 +46,12 @@ impl Default for Downloads {
 }
 
 impl Downloads {
-    pub fn start(&mut self, url: Url, directory: PathBuf) -> io::Result<(u64, String)> {
+    pub fn start(
+        &mut self,
+        url: Url,
+        directory: PathBuf,
+        wake: impl FnOnce() + Send + 'static,
+    ) -> io::Result<(u64, String)> {
         if self.active.len() >= MAX_ACTIVE {
             return Err(io::Error::other("Wait for an active download to finish"));
         }
@@ -60,7 +65,9 @@ impl Downloads {
             .name("route-download".into())
             .spawn(move || {
                 let result = download(url, &directory, &kind, canceled);
-                let _ = sender.send(Update { id, result });
+                if sender.send(Update { id, result }).is_ok() {
+                    wake();
+                }
             })?;
         self.active.push((id, Some(cancel)));
         Ok((id, name))

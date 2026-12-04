@@ -176,9 +176,9 @@ def certificates(work, openssl):
     )
 
 
-def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False, session=None, clear_cookies=False, private=False, download=False, cancel_download=False, appearance=None):
+def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False, session=None, clear_cookies=False, private=False, download=False, cancel_download=False, appearance=None, event_driven=False):
     env = os.environ.copy()
-    for key in ("ROUTE_SMOKE_CA", "ROUTE_SMOKE_PROXY", "ROUTE_SMOKE_PROFILE", "ROUTE_SMOKE_SESSION", "ROUTE_SMOKE_CLEAR_COOKIES", "ROUTE_SMOKE_PRIVATE", "ROUTE_SMOKE_DOWNLOAD", "ROUTE_SMOKE_APPEARANCE"):
+    for key in ("ROUTE_SMOKE_CA", "ROUTE_SMOKE_PROXY", "ROUTE_SMOKE_PROFILE", "ROUTE_SMOKE_SESSION", "ROUTE_SMOKE_CLEAR_COOKIES", "ROUTE_SMOKE_PRIVATE", "ROUTE_SMOKE_DOWNLOAD", "ROUTE_SMOKE_APPEARANCE", "ROUTE_SMOKE_EVENT_DRIVEN"):
         env.pop(key, None)
     env["LOCALAPPDATA"] = env["XDG_DATA_HOME"] = str(work)
     if ca is not None:
@@ -203,6 +203,9 @@ def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False, se
     if appearance is not None:
         env["ROUTE_SMOKE_APPEARANCE"] = appearance
 
+    if event_driven:
+        env["ROUTE_SMOKE_EVENT_DRIVEN"] = "1"
+
     mode = "--smoke-network-failure" if fail else "--smoke-network"
     subprocess.run([exe, mode, url], env=env, check=True, timeout=45)
 
@@ -221,8 +224,8 @@ def main(exe, openssl):
 
         with serve(http.server.ThreadingHTTPServer(("127.0.0.1", 0), Origin)) as origin:
             http_url = f"http://127.0.0.1:{origin.server_port}"
-            browser(exe, http_url + "/http", work)
-            check(origin.requests == [("/http", "")], "direct HTTP reached the origin")
+            browser(exe, http_url + "/http", work, event_driven=True)
+            check(origin.requests == [("/http", "")], "Servo completed HTTP navigation without a polling timer")
 
             browser(exe, http_url + "/http", work, profile="appearance", appearance="save")
             browser(exe, http_url + "/http", work, profile="appearance", appearance="restore")
@@ -259,7 +262,7 @@ def main(exe, openssl):
                   "adblock-rust blocked the script before any request reached the origin")
 
             download_dir = work / "ROUTE Browser" / "profiles" / "profile-download-check" / "downloads"
-            browser(exe, http_url + "/download-redirect.bin", work, profile="download-check", download=True)
+            browser(exe, http_url + "/download-redirect.bin", work, profile="download-check", download=True, event_driven=True)
             saved = sorted(download_dir.iterdir())
             check(len(saved) == 1 and saved[0].read_bytes() == DOWNLOAD_CONTENT
                   and origin.requests[-2:] == [("/download-redirect.bin", ""), ("/download-file.bin", "")],
