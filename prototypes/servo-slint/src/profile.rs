@@ -1,7 +1,7 @@
 use std::{
     env, fs,
     fs::{File, OpenOptions},
-    io,
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
@@ -45,9 +45,49 @@ impl Profile {
         })
     }
 
+    pub fn http_proxy(&self) -> io::Result<Option<url::Url>> {
+        const MAX_BYTES: u64 = 2048;
+        let path = self.directory.join("proxy.txt");
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if !metadata.file_type().is_file() || metadata.len() > MAX_BYTES {
+            return Err(io::Error::other(
+                "proxy.txt must be a regular file of at most 2 KiB",
+            ));
+        }
+        let mut value = String::new();
+        File::open(path)?
+            .take(MAX_BYTES + 1)
+            .read_to_string(&mut value)?;
+        if value.len() as u64 > MAX_BYTES {
+            return Err(io::Error::other("proxy.txt exceeds 2 KiB"));
+        }
+        parse_http_proxy(&value).map(Some)
+    }
+
     pub fn directory(&self) -> &Path {
         &self.directory
     }
+}
+
+fn parse_http_proxy(value: &str) -> io::Result<url::Url> {
+    crate::address::web_address(value)
+        .filter(|url| {
+            url.scheme() == "http"
+                && url.path() == "/"
+                && url.query().is_none()
+                && url.fragment().is_none()
+                && url.port() != Some(0)
+        })
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "proxy.txt must contain one HTTP proxy address such as http://proxy.example:8080",
+            )
+        })
 }
 
 fn data_directory() -> io::Result<PathBuf> {
@@ -93,6 +133,31 @@ mod tests {
             assert!(!valid_name(name), "{name:?}");
         }
         assert!(valid_name("work-2"));
+    }
+
+    #[test]
+    fn accepts_only_an_http_proxy_endpoint() {
+        for address in [
+            "http://proxy.example:8080",
+            "http://[::1]:3128",
+            "HTTP://127.0.0.1:8080/\r\n",
+        ] {
+            assert!(parse_http_proxy(address).is_ok(), "{address}");
+        }
+        for address in [
+            "",
+            "proxy.example:8080",
+            "https://proxy.example",
+            "socks5://proxy.example",
+            "http://user:pass@proxy.example",
+            "http://proxy.example/path",
+            "http://proxy.example?q=1",
+            "http://proxy.example/#foo",
+            "http://proxy.example:0",
+            "http://a\nhttp://b",
+        ] {
+            assert!(parse_http_proxy(address).is_err(), "{address}");
+        }
     }
 
     #[test]

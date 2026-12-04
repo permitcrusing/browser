@@ -1274,6 +1274,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .transpose()?;
     if let Some(profile) = &profile {
         opts.config_dir = Some(profile.directory().to_owned());
+        if let Some(proxy) = profile.http_proxy()? {
+            prefs.network_http_no_proxy.clear();
+            prefs.network_http_proxy_uri = proxy.to_string();
+            prefs.network_https_proxy_uri = proxy.to_string();
+        }
     }
     let pointer_smoke = argument.as_deref() == Some("--smoke-pointer");
     let keyboard_smoke = argument.as_deref() == Some("--smoke-keyboard");
@@ -1307,7 +1312,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let preview = Preview::new()?;
     preview.set_private_window(private_window);
     if !prefs.network_http_proxy_uri.is_empty() || !prefs.network_https_proxy_uri.is_empty() {
-        preview.set_connection_mode("Proxy configured".into());
+        preview.set_connection_mode("HTTP(S) proxy configured".into());
     }
     let profile_directory = profile
         .as_ref()

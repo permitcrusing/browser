@@ -51,6 +51,7 @@ class Origin(http.server.BaseHTTPRequestHandler):
             "/proxy": "",
             "/proxy-refusal": "",
             "/proxy-down": "",
+            "/direct-profile": "",
             "/seed": "",
             "/other-profile": "",
             "/same-profile": PROFILE_COOKIE,
@@ -292,6 +293,26 @@ def main(exe, openssl):
                   and sorted(download_dir.iterdir()) == saved,
                   "window shutdown canceled in-progress work before releasing the profile")
 
+            with serve(ProxyServer(("127.0.0.1", 0), Proxy)) as proxy:
+                proxy.target_port = origin.server_port
+                proxy.refuse = False
+                proxy_profile = work / "ROUTE Browser" / "profiles" / "profile-download-proxy"
+                proxy_profile.mkdir(parents=True)
+                proxy_url = f"http://127.0.0.1:{proxy.server_address[1]}/"
+                (proxy_profile / "proxy.txt").write_text(proxy_url, encoding="ascii")
+                target = http_url + "/download-file.bin"
+                connect = f"CONNECT 127.0.0.1:{origin.server_port} HTTP/1.1"
+                browser(exe, target, work, profile="download-proxy", download=True, event_driven=True)
+                files = list((proxy_profile / "downloads").iterdir())
+                check(proxy.requests == [connect] and len(files) == 1
+                      and files[0].read_bytes() == DOWNLOAD_CONTENT,
+                      "explicit HTTP download used the profile proxy")
+                proxy.refuse = True
+                before = list(origin.requests)
+                browser(exe, target, work, profile="download-proxy", download=True, fail=True)
+                check(proxy.requests == [connect, connect] and origin.requests == before,
+                      "explicit download did not bypass the refusing proxy")
+
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(work / "site.pem", work / "site.key")
 
@@ -305,14 +326,21 @@ def main(exe, openssl):
                 proxy.refuse = False
                 proxy_url = f"http://127.0.0.1:{proxy.server_address[1]}/"
                 connect = f"CONNECT 127.0.0.1:{origin.server_port} HTTP/1.1"
-                browser(exe, https + "/proxy", work, ca=ca, proxy=proxy_url)
+                proxy_profile = work / "ROUTE Browser" / "profiles" / "profile-proxied"
+                proxy_profile.mkdir(parents=True)
+                proxy_config = proxy_profile / "proxy.txt"
+                proxy_config.write_text(proxy_url, encoding="ascii")
+                browser(exe, https + "/proxy", work, ca=ca, profile="proxied", event_driven=True)
                 check(proxy.requests == [connect] and origin.requests[-1] == ("/proxy", ""),
-                      "HTTPS passed through the CONNECT proxy")
+                      "named profile loaded its HTTP(S) proxy and reached HTTPS through CONNECT")
+                browser(exe, https + "/direct-profile", work, ca=ca, profile="direct")
+                check(proxy.requests == [connect] and origin.requests[-1] == ("/direct-profile", ""),
+                      "the other profile went direct without inheriting the proxy")
 
                 proxy.refuse = True
                 before = list(origin.requests)
                 connections_before = origin.connections
-                browser(exe, https + "/proxy-refusal", work, ca=ca, proxy=proxy_url, fail=True)
+                browser(exe, https + "/proxy-refusal", work, ca=ca, profile="proxied", fail=True)
                 check(proxy.requests == [connect, connect]
                       and origin.connections == connections_before and origin.requests == before,
                       "CONNECT refusal made no direct origin request")
@@ -320,7 +348,8 @@ def main(exe, openssl):
             with socket.socket() as down:
                 down.bind(("127.0.0.1", 0))
                 down_url = f"http://127.0.0.1:{down.getsockname()[1]}/"
-                browser(exe, https + "/proxy-down", work, ca=ca, proxy=down_url, fail=True)
+                proxy_config.write_text(down_url, encoding="ascii")
+                browser(exe, https + "/proxy-down", work, ca=ca, profile="proxied", fail=True)
                 check(origin.connections == connections_before and origin.requests == before,
                       "unavailable proxy made no direct origin connection")
 
