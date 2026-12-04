@@ -33,7 +33,7 @@ use slint::winit_030::{EventResult as WinitEventResult, WinitWindowAccessor, win
 slint::slint! {
     import { Button, CheckBox, LineEdit, ScrollView } from "std-widgets.slint";
     export component Preview inherits Window {
-        title: root.loading ? "ROUTE Browser — Loading…" : "ROUTE Browser — Servo preview";
+        title: root.loading ? "ROUTE Browser — Loading…" : (root.private-window ? "ROUTE Browser — Private" : "ROUTE Browser — Servo preview");
         preferred-width: 640px;
         preferred-height: 420px;
         min-width: 440px;
@@ -46,6 +46,8 @@ slint::slint! {
         in-out property <bool> inspector-open;
         in-out property <bool> privacy-open;
         in property <string> current-profile;
+        in property <bool> private-window;
+        callback open-private();
         in property <bool> persistent-profile;
         in property <bool> restore-tabs;
         in property <bool> clearing-cookies;
@@ -107,6 +109,11 @@ slint::slint! {
                     if trigger {
                         root.cycle-tab(event.modifiers.shift || event.text == Key.Backtab ? -1 : 1);
                     }
+                    return accept;
+                }
+                if event.modifiers.control && event.modifiers.shift && !event.modifiers.alt
+                    && !event.modifiers.meta && (event.text == "n" || event.text == "N") {
+                    if trigger { root.open-private(); }
                     return accept;
                 }
                 if event.modifiers.shift || event.modifiers.meta {
@@ -260,6 +267,10 @@ slint::slint! {
                         Button {
                             text: "Open profile";
                             clicked => { root.open-profile(profile-name.text); }
+                        }
+                        Button {
+                            text: "Private window";
+                            clicked => { root.open-private(); }
                         }
                     }
                     HorizontalLayout {
@@ -987,6 +998,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.next().is_some() {
         return Err(io::Error::other("Unexpected extra argument").into());
     }
+    let private_window = argument.as_deref() == Some("--private")
+        || network_smoke.is_some() && std::env::var("ROUTE_SMOKE_PRIVATE").as_deref() == Ok("1");
+    if private_window && profile_name.is_some() {
+        return Err(io::Error::other("A private window cannot use a persistent profile").into());
+    }
+    opts.temporary_storage = private_window;
     let profile = profile_name
         .as_deref()
         .map(profile::Profile::open)
@@ -1014,13 +1031,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             | "--smoke-network"
             | "--smoke-network-failure",
         ) => true,
-        None | Some("--profile") => false,
+        None | Some("--profile" | "--private") => false,
         Some(_) => return Err(io::Error::other("Unrecognized argument").into()),
     };
     let received_frame = Rc::new(Cell::new(None));
     let frame_seen = received_frame.clone();
     let deadline = Instant::now() + Duration::from_secs(30);
     let preview = Preview::new()?;
+    preview.set_private_window(private_window);
     let profile_directory = profile
         .as_ref()
         .map(|profile| profile.directory().to_owned());
@@ -1140,6 +1158,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Err(error) => format!("Could not launch profile: {error}").into(),
         };
         window.set_privacy_message(message);
+    });
+
+    let private_window = preview.as_weak();
+    preview.on_open_private(move || {
+        let launched = std::env::current_exe()
+            .and_then(|exe| std::process::Command::new(exe).arg("--private").spawn());
+        if let Some(window) = private_window.upgrade() {
+            if let Err(error) = launched {
+                window
+                    .set_privacy_message(format!("Could not open private window: {error}").into());
+            }
+        }
     });
 
     let cookies_servo = servo.clone();

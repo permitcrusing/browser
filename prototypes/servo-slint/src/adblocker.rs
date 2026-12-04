@@ -50,7 +50,7 @@ impl AdBlocker {
 
     fn matches(&self, url: &str, source: &str, kind: &str, method: &str) -> bool {
         Request::new(url, source, kind, method)
-            .is_ok_and(|request| self.0.check_network_request(&request).matched)
+            .is_ok_and(|request| self.0.check_network_request(&request).should_block())
     }
 }
 

@@ -34,6 +34,7 @@ class Origin(http.server.BaseHTTPRequestHandler):
             "/other-profile": "",
             "/same-profile": PROFILE_COOKIE,
             "/after-clear": "",
+            "/private-check": "",
             "/restored": "",
             "/ad-check": "",
             "/blocked.js": "",
@@ -154,9 +155,9 @@ def certificates(work, openssl):
     )
 
 
-def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False, session=None, clear_cookies=False):
+def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False, session=None, clear_cookies=False, private=False):
     env = os.environ.copy()
-    for key in ("ROUTE_SMOKE_CA", "ROUTE_SMOKE_PROXY", "ROUTE_SMOKE_PROFILE", "ROUTE_SMOKE_SESSION", "ROUTE_SMOKE_CLEAR_COOKIES"):
+    for key in ("ROUTE_SMOKE_CA", "ROUTE_SMOKE_PROXY", "ROUTE_SMOKE_PROFILE", "ROUTE_SMOKE_SESSION", "ROUTE_SMOKE_CLEAR_COOKIES", "ROUTE_SMOKE_PRIVATE"):
         env.pop(key, None)
     env["LOCALAPPDATA"] = env["XDG_DATA_HOME"] = str(work)
     if ca is not None:
@@ -168,6 +169,8 @@ def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False, se
 
     if session is not None:
         env["ROUTE_SMOKE_SESSION"] = session
+    if private:
+        env["ROUTE_SMOKE_PRIVATE"] = "1"
     if clear_cookies:
         env["ROUTE_SMOKE_CLEAR_COOKIES"] = "1"
 
@@ -202,6 +205,11 @@ def main(exe, openssl):
             browser(exe, http_url + "/after-clear", work, profile="personal", clear_cookies=True)
             check(origin.requests[-1] == ("/after-clear", ""),
                   "Privacy Center cleared persistent cookies from the active profile")
+
+            browser(exe, http_url + "/seed", work, private=True)
+            browser(exe, http_url + "/private-check", work, private=True)
+            check(origin.requests[-2:] == [("/seed", ""), ("/private-check", "")],
+                  "a new private window did not reuse the previous window's cookie")
 
             browser(exe, http_url + "/restored", work, profile="session-check", session="save")
             browser(exe, http_url + "/restored", work, profile="session-check", session="restore")
