@@ -59,6 +59,7 @@ class Origin(http.server.BaseHTTPRequestHandler):
             "/restored": "",
             "/ad-check": "",
             "/blocked.js": "",
+            "/blocked-fetch.json": "",
         }.get(path)
 
         if expected is None or cookie != expected:
@@ -70,7 +71,12 @@ class Origin(http.server.BaseHTTPRequestHandler):
         content_type = "text/html"
         if path == "/ad-check":
             body = b"""<!doctype html><body style="background:navy">
-<script src="/blocked.js" onerror="document.body.style.background='green'"></script>"""
+<script>
+let failed = 0;
+const blocked = () => { if (++failed === 2) document.body.style.background = 'green'; };
+fetch('/blocked-fetch.json').catch(blocked);
+</script>
+<script src="/blocked.js" onerror="blocked()"></script>"""
         elif path == "/blocked.js":
             body = b"document.body.style.background = 'red';"
             content_type = "application/javascript"
@@ -176,7 +182,7 @@ def certificates(work, openssl):
     )
 
 
-def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False, session=None, clear_cookies=False, private=False, download=False, cancel_download=False, appearance=None, event_driven=False):
+def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False, session=None, clear_cookies=False, private=False, download=False, cancel_download=False, close_download=False, appearance=None, event_driven=False):
     env = os.environ.copy()
     for key in ("ROUTE_SMOKE_CA", "ROUTE_SMOKE_PROXY", "ROUTE_SMOKE_PROFILE", "ROUTE_SMOKE_SESSION", "ROUTE_SMOKE_CLEAR_COOKIES", "ROUTE_SMOKE_PRIVATE", "ROUTE_SMOKE_DOWNLOAD", "ROUTE_SMOKE_APPEARANCE", "ROUTE_SMOKE_EVENT_DRIVEN"):
         env.pop(key, None)
@@ -195,7 +201,9 @@ def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False, se
     if clear_cookies:
         env["ROUTE_SMOKE_CLEAR_COOKIES"] = "1"
 
-    if cancel_download:
+    if close_download:
+        env["ROUTE_SMOKE_DOWNLOAD"] = "close"
+    elif cancel_download:
         env["ROUTE_SMOKE_DOWNLOAD"] = "cancel"
     elif download:
         env["ROUTE_SMOKE_DOWNLOAD"] = "1"
@@ -255,11 +263,11 @@ def main(exe, openssl):
 
             ad_profile = work / "ROUTE Browser" / "profiles" / "profile-ad-check"
             ad_profile.mkdir(parents=True)
-            (ad_profile / "adblock.txt").write_text(f"|{http_url}/blocked.js|\n", encoding="utf-8")
+            (ad_profile / "adblock.txt").write_text(f"|{http_url}/blocked.js|\n|{http_url}/blocked-fetch.json|$xmlhttprequest\n", encoding="utf-8")
             browser(exe, http_url + "/ad-check", work, profile="ad-check")
             check(origin.requests[-1] == ("/ad-check", "")
-                  and all(path != "/blocked.js" for path, _ in origin.requests),
-                  "adblock-rust blocked the script before any request reached the origin")
+                  and all(path not in {"/blocked.js", "/blocked-fetch.json"} for path, _ in origin.requests),
+                  "adblock-rust blocked the script and Fetch API request before they reached the origin")
 
             download_dir = work / "ROUTE Browser" / "profiles" / "profile-download-check" / "downloads"
             browser(exe, http_url + "/download-redirect.bin", work, profile="download-check", download=True, event_driven=True)
@@ -277,6 +285,12 @@ def main(exe, openssl):
             check(origin.requests[-1] == ("/download-stall.bin", "")
                   and sorted(download_dir.iterdir()) == saved,
                   "cancel stopped an in-progress transfer and removed its temporary file")
+
+            browser(exe, http_url + "/download-stall.bin", work,
+                    profile="download-check", close_download=True)
+            check(origin.requests[-2:] == [("/download-stall.bin", ""), ("/download-stall.bin", "")]
+                  and sorted(download_dir.iterdir()) == saved,
+                  "window shutdown canceled in-progress work before releasing the profile")
 
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(work / "site.pem", work / "site.key")

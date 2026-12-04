@@ -53,7 +53,7 @@ Windows CI публикует исполняемый файл **ROUTE-Browser-Wi
 In a persistent profile, open **Downloads**, enter an HTTP(S) URL and select **Download**.
 Completed files appear in the profile's `downloads` directory with a unique prefix.
 The download connection uses Servo's HTTP connector and does not send page cookies.
-The panel supports up to three concurrent transfers, each up to 256 MiB or 120 seconds. Use **Cancel all** to stop active transfers.
+The panel supports up to three concurrent transfers, each up to 256 MiB or 120 seconds. Use **Cancel all** to stop active transfers. Closing the window cancels active transfers and waits for cleanup before releasing the profile lock.
 Incomplete transfers are removed and existing files are preserved. The profile disk must support hard links. On Windows, downloads are marked as coming from the internet before being saved, which also requires support for alternate data streams (for example, on NTFS).
 Private windows disable the panel's save operation. Page-initiated downloads and authenticated downloads are pending.
 

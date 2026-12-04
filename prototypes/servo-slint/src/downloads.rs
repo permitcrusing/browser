@@ -3,6 +3,7 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, Sender},
+    thread::JoinHandle,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -26,9 +27,15 @@ pub struct Update {
     pub result: ResultState,
 }
 
+struct Transfer {
+    id: u64,
+    cancel: Option<oneshot::Sender<()>>,
+    worker: JoinHandle<()>,
+}
+
 pub struct Downloads {
     next_id: u64,
-    active: Vec<(u64, Option<oneshot::Sender<()>>)>,
+    active: Vec<Transfer>,
     sender: Sender<Update>,
     receiver: Receiver<Update>,
 }
@@ -61,7 +68,7 @@ impl Downloads {
         let sender = self.sender.clone();
         let kind = name.clone();
         let (cancel, canceled) = oneshot::channel();
-        std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name("route-download".into())
             .spawn(move || {
                 let result = download(url, &directory, &kind, canceled);
@@ -69,22 +76,33 @@ impl Downloads {
                     wake();
                 }
             })?;
-        self.active.push((id, Some(cancel)));
+        self.active.push(Transfer {
+            id,
+            cancel: Some(cancel),
+            worker,
+        });
         Ok((id, name))
     }
 
     pub fn cancel_all(&mut self) {
-        for (_, cancel) in &mut self.active {
-            if let Some(cancel) = cancel.take() {
+        for transfer in &mut self.active {
+            if let Some(cancel) = transfer.cancel.take() {
                 let _ = cancel.send(());
             }
+        }
+    }
+
+    pub fn shutdown(&mut self) {
+        self.cancel_all();
+        for transfer in self.active.drain(..) {
+            let _ = transfer.worker.join();
         }
     }
 
     pub fn updates(&mut self) -> Vec<Update> {
         let updates: Vec<_> = self.receiver.try_iter().collect();
         self.active
-            .retain(|(id, _)| !updates.iter().any(|update| update.id == *id));
+            .retain(|transfer| !updates.iter().any(|update| update.id == transfer.id));
         updates
     }
 }

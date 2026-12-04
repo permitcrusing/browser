@@ -1710,6 +1710,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
+    let smoke_close_download =
+        network_smoke.is_some() && std::env::var("ROUTE_SMOKE_DOWNLOAD").as_deref() == Ok("close");
     let smoke_cancel_download =
         network_smoke.is_some() && std::env::var("ROUTE_SMOKE_DOWNLOAD").as_deref() == Ok("cancel");
     let smoke_download =
@@ -1718,6 +1720,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let timer = Timer::default();
     let session_tabs = tabs.clone();
+    let closing_downloads = downloads.clone();
     let window = preview.as_weak();
     let pump = RefCell::new(move || {
         if smoke && Instant::now() >= deadline {
@@ -1729,7 +1732,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let Some(preview) = window.upgrade() else {
             return;
         };
-        if smoke_cancel_download
+        if (smoke_cancel_download || smoke_close_download)
             && matches!(smoke_step, SmokeStep::Download)
             && smoke_download_directory
                 .as_ref()
@@ -1741,6 +1744,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     })
                 })
         {
+            if smoke_close_download {
+                frame_seen.set(Some(()));
+                let _ = slint::quit_event_loop();
+                return;
+            }
             preview.invoke_cancel_downloads();
         }
         for update in downloads.borrow_mut().updates() {
@@ -1846,7 +1854,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 pixel == Some([0, 0, 128, 255]) && address.is_empty() && preview.get_new_tab_page();
             let destination = pixel == Some([0, 128, 0, 255]) && address == SMOKE_ADDRESS;
             smoke_step = match smoke_step {
-                SmokeStep::Start if start_page && (smoke_download || smoke_cancel_download) => {
+                SmokeStep::Start
+                    if start_page
+                        && (smoke_download || smoke_cancel_download || smoke_close_download) =>
+                {
                     let test = network_smoke.as_ref().expect("download test");
                     preview.invoke_start_download(test.input.as_str().into());
                     SmokeStep::Download
@@ -2137,6 +2148,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert!(preview.get_dark());
     }
     let result = slint::run_event_loop();
+    closing_downloads.borrow_mut().shutdown();
     let hide = preview.hide();
     timer.stop();
     result?;

@@ -35,14 +35,14 @@ impl AdBlocker {
             return false;
         }
         let source = source.map_or("", url::Url::as_str);
-        let kind = match format!("{:?}", request.destination).as_str() {
-            "Script" => "script",
-            "Style" => "stylesheet",
-            "Image" => "image",
-            "Font" => "font",
-            "Audio" | "Video" | "Track" => "media",
-            "Frame" | "Iframe" => "subdocument",
-            "Empty" => "xmlhttprequest",
+        let kind = match request.destination.as_str() {
+            "script" => "script",
+            "style" => "stylesheet",
+            "image" => "image",
+            "font" => "font",
+            "audio" | "video" | "track" => "media",
+            "frame" | "iframe" => "subdocument",
+            "" => "xmlhttprequest",
             _ => "other",
         };
         self.matches(request.url.as_str(), source, kind, request.method.as_str())
