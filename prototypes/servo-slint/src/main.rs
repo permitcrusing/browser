@@ -1993,15 +1993,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 SmokeStep::Wide
                     if pixel == Some([255, 165, 0, 255]) && preview.get_page_width() >= 800. =>
                 {
-                    let window_size = preview
-                        .window()
-                        .size()
-                        .to_logical(preview.window().scale_factor());
                     smoke_click(
                         &preview,
                         slint::LogicalPosition::new(
-                            window_size.width - 64.,
-                            window_size.height - 44.,
+                            preview.get_page_left() + preview.get_page_width() - 64.,
+                            preview.get_page_top() + preview.get_page_height() - 44.,
                         ),
                     );
                     SmokeStep::WideClick
@@ -2123,9 +2119,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     } else if event_driven_smoke {
         let checked = received_frame.clone();
+        let watch_window = preview.as_weak();
         Timer::single_shot(Duration::from_secs(30), move || {
             if checked.get().is_none() {
-                let _ = slint::quit_event_loop();
+                if let Some(window) = watch_window.upgrade() {
+                    window.invoke_pump();
+                }
             }
         });
     }
