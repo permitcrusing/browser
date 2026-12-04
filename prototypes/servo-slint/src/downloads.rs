@@ -8,7 +8,7 @@ use std::{
 
 use http_body_util::{BodyExt, Empty};
 use hyper::{Request, body::Bytes};
-use servo_net::connector::{CACertificates, create_http_client, create_tls_config};
+use net::connector::{CACertificates, create_http_client, create_tls_config};
 use url::Url;
 
 const LIMIT: u64 = 256 * 1024 * 1024;
