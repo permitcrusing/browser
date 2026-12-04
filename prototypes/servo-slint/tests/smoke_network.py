@@ -38,6 +38,11 @@ class Origin(http.server.BaseHTTPRequestHandler):
             length = len(DOWNLOAD_CONTENT) + (10 if path == "/download-interrupted.bin" else 0)
             self.send_header("Content-Length", str(length))
             self.end_headers()
+            if path == "/download-stall.bin":
+                self.wfile.write(DOWNLOAD_CONTENT[:4])
+                self.wfile.flush()
+                threading.Event().wait(8)
+                return
             self.wfile.write(DOWNLOAD_CONTENT)
             return
         expected = {
@@ -171,7 +176,7 @@ def certificates(work, openssl):
     )
 
 
-def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False, session=None, clear_cookies=False, private=False, download=False):
+def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False, session=None, clear_cookies=False, private=False, download=False, cancel_download=False):
     env = os.environ.copy()
     for key in ("ROUTE_SMOKE_CA", "ROUTE_SMOKE_PROXY", "ROUTE_SMOKE_PROFILE", "ROUTE_SMOKE_SESSION", "ROUTE_SMOKE_CLEAR_COOKIES", "ROUTE_SMOKE_PRIVATE", "ROUTE_SMOKE_DOWNLOAD"):
         env.pop(key, None)
@@ -190,7 +195,9 @@ def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False, se
     if clear_cookies:
         env["ROUTE_SMOKE_CLEAR_COOKIES"] = "1"
 
-    if download:
+    if cancel_download:
+        env["ROUTE_SMOKE_DOWNLOAD"] = "cancel"
+    elif download:
         env["ROUTE_SMOKE_DOWNLOAD"] = "1"
 
     mode = "--smoke-network-failure" if fail else "--smoke-network"
@@ -253,6 +260,12 @@ def main(exe, openssl):
                 browser(exe, f"{http_url}/download-{error}.bin", work,
                         profile="download-check", download=True, fail=True)
                 check(sorted(download_dir.iterdir()) == saved, f"{error} download left no incomplete file")
+
+            browser(exe, http_url + "/download-stall.bin", work,
+                    profile="download-check", cancel_download=True)
+            check(origin.requests[-1] == ("/download-stall.bin", "")
+                  and sorted(download_dir.iterdir()) == saved,
+                  "cancel stopped an in-progress transfer and removed its temporary file")
 
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(work / "site.pem", work / "site.key")

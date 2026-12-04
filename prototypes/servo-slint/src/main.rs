@@ -51,6 +51,7 @@ slint::slint! {
         in property <[string]> download-rows;
         in property <string> download-message;
         callback start-download(string);
+        callback cancel-downloads();
         in property <string> current-profile;
         in property <bool> private-window;
         callback open-private();
@@ -271,6 +272,11 @@ slint::slint! {
                             text: "Download";
                             enabled: root.persistent-profile;
                             clicked => { root.start-download(root.download-address); }
+                        }
+                        Button {
+                            text: "Cancel all";
+                            enabled: root.persistent-profile;
+                            clicked => { root.cancel-downloads(); }
                         }
                     }
                     Text {
@@ -1235,7 +1241,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(directory) => format!("Save to {}", directory.display()).into(),
         None => "Open a persistent profile to save files.".into(),
     });
+    let smoke_download_directory = download_directory.clone();
     let download_window = preview.as_weak();
+    let cancel_downloads = downloads.clone();
+    preview.on_cancel_downloads(move || cancel_downloads.borrow_mut().cancel_all());
     let start_downloads = downloads.clone();
     let start_rows = download_rows.clone();
     preview.on_start_download(move |value| {
@@ -1444,6 +1453,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
+    let smoke_cancel_download =
+        network_smoke.is_some() && std::env::var("ROUTE_SMOKE_DOWNLOAD").as_deref() == Ok("cancel");
     let smoke_download =
         network_smoke.is_some() && std::env::var("ROUTE_SMOKE_DOWNLOAD").as_deref() == Ok("1");
     let mut smoke_step = SmokeStep::Start;
@@ -1461,13 +1472,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let Some(preview) = window.upgrade() else {
             return;
         };
+        if smoke_cancel_download
+            && matches!(smoke_step, SmokeStep::Download)
+            && smoke_download_directory
+                .as_ref()
+                .and_then(|path| std::fs::read_dir(path).ok())
+                .is_some_and(|files| {
+                    files.flatten().any(|entry| {
+                        entry.path().extension().is_some_and(|ext| ext == "part")
+                            && entry.metadata().is_ok_and(|metadata| metadata.len() > 0)
+                    })
+                })
+        {
+            preview.invoke_cancel_downloads();
+        }
         for update in downloads.borrow_mut().updates() {
+            let canceled = matches!(update.result, downloads::ResultState::Canceled);
             let id = update.id;
             let prefix = format!("#{id} ");
             let (label, saved) = match update.result {
                 downloads::ResultState::Saved(path) => {
                     (format!("{prefix}Saved {}", path.display()), true)
                 }
+                downloads::ResultState::Canceled => (format!("{prefix}Canceled"), false),
                 downloads::ResultState::Failed(error) => (format!("{prefix}{error}"), false),
             };
             if let Some(index) = download_rows
@@ -1478,11 +1505,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             preview.set_download_message(label.into());
             if matches!(smoke_step, SmokeStep::Download) {
-                if saved
-                    == !network_smoke
-                        .as_ref()
-                        .is_some_and(|test| test.expect_failure)
-                {
+                let expected = if smoke_cancel_download {
+                    canceled
+                } else {
+                    saved
+                        != network_smoke
+                            .as_ref()
+                            .is_some_and(|test| test.expect_failure)
+                };
+                if expected {
                     frame_seen.set(Some(()));
                 }
                 let _ = slint::quit_event_loop();
@@ -1551,7 +1582,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let start_page = pixel == Some([0, 0, 128, 255]) && address.is_empty();
             let destination = pixel == Some([0, 128, 0, 255]) && address == SMOKE_ADDRESS;
             smoke_step = match smoke_step {
-                SmokeStep::Start if start_page && smoke_download => {
+                SmokeStep::Start if start_page && (smoke_download || smoke_cancel_download) => {
                     let test = network_smoke.as_ref().expect("download test");
                     preview.invoke_start_download(test.input.as_str().into());
                     SmokeStep::Download

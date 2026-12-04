@@ -9,6 +9,7 @@ use std::{
 use http_body_util::{BodyExt, Empty};
 use hyper::{Request, body::Bytes};
 use net::connector::{CACertificates, create_http_client, create_tls_config};
+use tokio::sync::oneshot;
 use url::Url;
 
 const LIMIT: u64 = 256 * 1024 * 1024;
@@ -16,6 +17,7 @@ const MAX_ACTIVE: usize = 3;
 
 pub enum ResultState {
     Saved(PathBuf),
+    Canceled,
     Failed(String),
 }
 
@@ -26,7 +28,7 @@ pub struct Update {
 
 pub struct Downloads {
     next_id: u64,
-    active: usize,
+    active: Vec<(u64, Option<oneshot::Sender<()>>)>,
     sender: Sender<Update>,
     receiver: Receiver<Update>,
 }
@@ -36,7 +38,7 @@ impl Default for Downloads {
         let (sender, receiver) = mpsc::channel();
         Self {
             next_id: 0,
-            active: 0,
+            active: Vec::new(),
             sender,
             receiver,
         }
@@ -45,7 +47,7 @@ impl Default for Downloads {
 
 impl Downloads {
     pub fn start(&mut self, url: Url, directory: PathBuf) -> io::Result<(u64, String)> {
-        if self.active >= MAX_ACTIVE {
+        if self.active.len() >= MAX_ACTIVE {
             return Err(io::Error::other("Wait for an active download to finish"));
         }
         let id = self.next_id;
@@ -53,22 +55,29 @@ impl Downloads {
         let name = safe_name(&url);
         let sender = self.sender.clone();
         let kind = name.clone();
+        let (cancel, canceled) = oneshot::channel();
         std::thread::Builder::new()
             .name("route-download".into())
             .spawn(move || {
-                let result = match download(url, &directory, &kind) {
-                    Ok(path) => ResultState::Saved(path),
-                    Err(message) => ResultState::Failed(message),
-                };
+                let result = download(url, &directory, &kind, canceled);
                 let _ = sender.send(Update { id, result });
             })?;
-        self.active += 1;
+        self.active.push((id, Some(cancel)));
         Ok((id, name))
+    }
+
+    pub fn cancel_all(&mut self) {
+        for (_, cancel) in &mut self.active {
+            if let Some(cancel) = cancel.take() {
+                let _ = cancel.send(());
+            }
+        }
     }
 
     pub fn updates(&mut self) -> Vec<Update> {
         let updates: Vec<_> = self.receiver.try_iter().collect();
-        self.active -= updates.len();
+        self.active
+            .retain(|(id, _)| !updates.iter().any(|update| update.id == *id));
         updates
     }
 }
@@ -160,15 +169,30 @@ impl Drop for PendingFile {
     }
 }
 
-fn download(url: Url, directory: &Path, name: &str) -> Result<PathBuf, String> {
-    let executor = tokio::runtime::Builder::new_current_thread()
+fn download(
+    url: Url,
+    directory: &Path,
+    name: &str,
+    canceled: oneshot::Receiver<()>,
+) -> ResultState {
+    let Ok(executor) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(|_| "Could not start the download worker".to_owned())?;
+    else {
+        return ResultState::Failed("Could not start the download worker".into());
+    };
     executor.block_on(async {
-        tokio::time::timeout(Duration::from_secs(120), transfer(url, directory, name))
-            .await
-            .map_err(|_| "The download timed out".to_owned())?
+        tokio::select! {
+            biased;
+            _ = canceled => ResultState::Canceled,
+            response = tokio::time::timeout(Duration::from_secs(120), transfer(url, directory, name)) => {
+                match response {
+                    Ok(Ok(path)) => ResultState::Saved(path),
+                    Ok(Err(message)) => ResultState::Failed(message),
+                    Err(_) => ResultState::Failed("The download timed out".into()),
+                }
+            }
+        }
     })
 }
 
