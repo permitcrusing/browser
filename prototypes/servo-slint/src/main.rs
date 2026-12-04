@@ -1,11 +1,15 @@
+mod adblocker;
 mod address;
+mod ime;
 mod network_journal;
 mod network_smoke;
 mod profile;
 mod session;
+mod vault;
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     io,
     rc::{Rc, Weak},
     time::{Duration, Instant},
@@ -14,14 +18,17 @@ use std::{
 use address::web_address;
 use dpi::PhysicalSize;
 use servo::{
-    Code, DeviceIntPoint, DeviceIntRect, DevicePoint, InputEvent, Key, KeyState, KeyboardEvent,
-    LoadStatus, Location, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent,
-    MouseLeftViewportEvent, MouseMoveEvent, NamedKey, ServoBuilder, SoftwareRenderingContext,
-    WebView, WebViewBuilder, WebViewDelegate, WebViewId, WheelDelta, WheelEvent, WheelMode,
+    Code, DeviceIntPoint, DeviceIntRect, DevicePoint, EmbedderControl, EmbedderControlId,
+    InputEvent, Key, KeyState, KeyboardEvent, LoadStatus, Location, Modifiers, MouseButton,
+    MouseButtonAction, MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent, NamedKey,
+    ServoBuilder, SoftwareRenderingContext, WebView, WebViewBuilder, WebViewDelegate, WebViewId,
+    WheelDelta, WheelEvent, WheelMode,
 };
 use slint::{
     Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel,
 };
+
+use slint::winit_030::{EventResult as WinitEventResult, WinitWindowAccessor, winit};
 
 slint::slint! {
     import { Button, CheckBox, LineEdit, ScrollView } from "std-widgets.slint";
@@ -33,6 +40,8 @@ slint::slint! {
         min-height: root.inspector-open ? 355px : 240px;
         out property <length> page-width: page-area.width;
         out property <length> page-height: page-area.height;
+        out property <length> page-top: page-area.y;
+        out property <length> page-left: page-area.x;
         in property <image> frame;
         in-out property <bool> inspector-open;
         in-out property <bool> privacy-open;
@@ -40,6 +49,7 @@ slint::slint! {
         in property <bool> persistent-profile;
         in property <bool> restore-tabs;
         in property <bool> clearing-cookies;
+        in-out property <bool> block-ads: true;
         in-out property <string> privacy-message;
         callback set-restore-tabs(bool);
         callback clear-cookies();
@@ -55,6 +65,9 @@ slint::slint! {
         callback new-tab();
         callback close-tab();
         callback select-tab(int);
+        callback cycle-tab(int);
+        callback numbered-tab(string);
+        callback open-profile(string);
         public function focus-address() {
             address-field.focus();
             address-field.select-all();
@@ -89,10 +102,23 @@ slint::slint! {
             focus-on-click: false;
             focus-on-tab-navigation: false;
             function navigation-shortcut(event: KeyEvent, trigger: bool) -> EventResult {
+                if event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta
+                    && (event.text == Key.Tab || event.text == Key.Backtab) {
+                    if trigger {
+                        root.cycle-tab(event.modifiers.shift || event.text == Key.Backtab ? -1 : 1);
+                    }
+                    return accept;
+                }
                 if event.modifiers.shift || event.modifiers.meta {
                     return reject;
                 }
                 if event.modifiers.control && !event.modifiers.alt {
+                    if event.text == "1" || event.text == "2" || event.text == "3"
+                        || event.text == "4" || event.text == "5" || event.text == "6"
+                        || event.text == "7" || event.text == "8" || event.text == "9" {
+                        if trigger { root.numbered-tab(event.text); }
+                        return accept;
+                    }
                     if event.text == "l" {
                         if trigger {
                             root.focus-address();
@@ -219,6 +245,22 @@ slint::slint! {
                         enabled: root.persistent-profile;
                         checked: root.restore-tabs;
                         toggled => { root.set-restore-tabs(self.checked); }
+                    }
+                    CheckBox {
+                        text: "Block ads and trackers";
+                        checked <=> root.block-ads;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        profile-name := LineEdit {
+                            placeholder-text: "Profile name";
+                            horizontal-stretch: 1;
+                            accepted => { root.open-profile(self.text); }
+                        }
+                        Button {
+                            text: "Open profile";
+                            clicked => { root.open-profile(profile-name.text); }
+                        }
                     }
                     HorizontalLayout {
                         spacing: 8px;
@@ -427,6 +469,7 @@ fn show_active(
     update_tab_strip(preview, &tabs.borrow());
     ready.dirty.set(true);
     ready.refresh_inspector(preview);
+    ready.update_ime(preview);
 }
 
 struct FrameReady {
@@ -434,6 +477,8 @@ struct FrameReady {
     tabs: Weak<RefCell<Tabs>>,
     journal: RefCell<network_journal::NetworkJournal>,
     journal_dirty: Cell<bool>,
+    adblock: adblocker::AdBlocker,
+    ime_controls: RefCell<HashMap<WebViewId, (EmbedderControlId, DeviceIntRect)>>,
     tabs_smoke: bool,
     dirty: Cell<bool>,
     navigation_smoke: bool,
@@ -446,6 +491,36 @@ struct FrameReady {
 }
 
 impl FrameReady {
+    fn update_ime(&self, preview: &Preview) {
+        if !preview.get_page_focused() {
+            return;
+        }
+        let target = self
+            .active
+            .get()
+            .and_then(|tab| self.ime_controls.borrow().get(&tab).map(|(_, rect)| *rect));
+        preview.window().with_winit_window(|window| {
+            window.set_ime_allowed(target.is_some());
+            if let Some(rect) = target {
+                let scale = self
+                    .tabs
+                    .upgrade()
+                    .and_then(|tabs| tabs.borrow().active())
+                    .map_or(1., |view| view.hidpi_scale_factor().0)
+                    .max(0.01);
+                window.set_ime_cursor_area(
+                    winit::dpi::LogicalPosition::new(
+                        preview.get_page_left() + rect.min.x as f32 / scale,
+                        preview.get_page_top() + rect.min.y as f32 / scale,
+                    ),
+                    winit::dpi::LogicalSize::new(
+                        rect.width() as f32 / scale,
+                        rect.height() as f32 / scale,
+                    ),
+                );
+            }
+        });
+    }
     fn refresh_inspector(&self, preview: &Preview) {
         self.journal_dirty.set(false);
         if !preview.get_inspector_open() {
@@ -464,6 +539,36 @@ impl FrameReady {
 }
 
 impl WebViewDelegate for FrameReady {
+    fn show_embedder_control(&self, view: WebView, control: EmbedderControl) {
+        if let EmbedderControl::InputMethod(control) = control {
+            self.ime_controls
+                .borrow_mut()
+                .insert(view.id(), (control.id(), control.position()));
+            if let Some(preview) = self.preview.upgrade() {
+                self.update_ime(&preview);
+            }
+        }
+    }
+
+    fn hide_embedder_control(&self, view: WebView, id: EmbedderControlId) {
+        let removed = {
+            let mut controls = self.ime_controls.borrow_mut();
+            if controls
+                .get(&view.id())
+                .is_some_and(|(current, _)| *current == id)
+            {
+                controls.remove(&view.id());
+                true
+            } else {
+                false
+            }
+        };
+        if removed {
+            if let Some(preview) = self.preview.upgrade() {
+                self.update_ime(&preview);
+            }
+        }
+    }
     fn notify_url_changed(&self, view: WebView, url: url::Url) {
         if let (Some(preview), Some(tabs)) = (self.preview.upgrade(), self.tabs.upgrade()) {
             if self.active.get() == Some(view.id()) {
@@ -501,6 +606,18 @@ impl WebViewDelegate for FrameReady {
 
     fn load_web_resource(&self, view: WebView, load: servo::WebResourceLoad) {
         let request = load.request();
+        let blocked = self
+            .preview
+            .upgrade()
+            .is_some_and(|preview| preview.get_block_ads())
+            && self.adblock.blocks(
+                request,
+                request
+                    .referrer_url
+                    .as_ref()
+                    .map(servo::ServoUrl::as_url)
+                    .or(view.url().as_ref()),
+            );
         if self.active.get() == Some(view.id())
             && self
                 .preview
@@ -513,8 +630,14 @@ impl WebViewDelegate for FrameReady {
                 request.url.as_url(),
                 request.is_for_main_frame,
                 request.is_redirect,
+                blocked,
             );
             self.journal_dirty.set(true);
+        }
+        if blocked {
+            let response = embedder_traits::WebResourceResponse::new(request.url.as_url().clone());
+            load.intercept(response).cancel();
+            return;
         }
         if self.navigation_smoke
             && request.is_for_main_frame
@@ -582,6 +705,7 @@ enum SmokeStep {
     Scroll,
     Type,
     Backspace,
+    Composition,
     Wide,
     WideClick,
     Narrow,
@@ -613,7 +737,7 @@ const KEYBOARD_PAGE: &str = r#"<!doctype html>
 body { margin: 0 }
 input { box-sizing: border-box; width: 100%; height: 100vh; background: green; border: 0 }
 </style>
-<input oninput="this.style.background = this.value === 'a\u044f' ? 'purple' : this.value === 'a' ? 'orange' : 'green'">"#;
+<input oninput="this.style.background = this.value === 'a\u044f' ? 'purple' : this.value === 'a' ? 'orange' : this.value === 'a\u65e5' ? 'teal' : 'green'">"#;
 
 fn servo_key(text: &str) -> Option<Key> {
     use slint::platform::Key as SlintKey;
@@ -656,11 +780,42 @@ fn servo_key(text: &str) -> Option<Key> {
     })
 }
 
-fn connect_page_keyboard(preview: &Preview, tabs: &SharedTabs) {
+fn connect_page_keyboard(preview: &Preview, tabs: &SharedTabs, ready: &Rc<FrameReady>) {
+    let ime_ready = ready.clone();
+    let ime_window = preview.as_weak();
+    let ime_tabs = tabs.clone();
+    let mut last_ime_view = None;
+    let mut composition = ime::Composition::default();
+    preview.window().on_winit_window_event(move |_, event| {
+        let winit::event::WindowEvent::Ime(event) = event else {
+            return WinitEventResult::Propagate;
+        };
+        let Some(window) = ime_window.upgrade() else {
+            return WinitEventResult::Propagate;
+        };
+        let view = ime_tabs.borrow().active();
+        let Some(view) = view.filter(|view| {
+            window.get_page_focused() && ime_ready.ime_controls.borrow().contains_key(&view.id())
+        }) else {
+            last_ime_view = None;
+            return WinitEventResult::Propagate;
+        };
+        if last_ime_view != Some(view.id()) {
+            composition = ime::Composition::default();
+            last_ime_view = Some(view.id());
+        }
+        composition.send(&view, event);
+        WinitEventResult::PreventDefault
+    });
+    let focus_ready = ready.clone();
+    let focus_window = preview.as_weak();
     let focus_tabs = tabs.clone();
     preview.on_page_focus(move |focused| {
         if let Some(view) = focus_tabs.borrow().active() {
             view.set_focused(focused);
+            if let Some(window) = focus_window.upgrade() {
+                focus_ready.update_ime(&window);
+            }
         }
     });
     let keyboard_tabs = tabs.clone();
@@ -894,11 +1049,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .opts(opts)
         .preferences(prefs)
         .build();
+    let adblock = match adblocker::AdBlocker::load(profile_directory.as_deref()) {
+        Ok(adblock) => adblock,
+        Err(error) => {
+            preview.set_privacy_message(
+                format!("Additional filters could not be loaded: {error}").into(),
+            );
+            adblocker::AdBlocker::with_rules(String::new())
+        }
+    };
     let ready = Rc::new(FrameReady {
+        adblock,
         active: Cell::new(None),
         tabs: Rc::downgrade(&tabs),
         journal: RefCell::default(),
         journal_dirty: Cell::new(false),
+        ime_controls: RefCell::default(),
         tabs_smoke,
         dirty: Cell::new(false),
         navigation_smoke: navigation_smoke || network_smoke.is_some(),
@@ -924,7 +1090,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     show_active(&preview, &tabs, &ready, None);
     connect_page_pointer(&preview, &tabs);
-    connect_page_keyboard(&preview, &tabs);
+    connect_page_keyboard(&preview, &tabs, &ready);
 
     let privacy_window = preview.as_weak();
     let restore_setting = restore_tabs.clone();
@@ -947,6 +1113,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         restore_setting.set(enabled);
         window.set_restore_tabs(enabled);
         window.set_privacy_message("".into());
+    });
+
+    let open_profile_window = preview.as_weak();
+    preview.on_open_profile(move |name| {
+        let Some(window) = open_profile_window.upgrade() else {
+            return;
+        };
+        let name = name.trim();
+        if !profile::valid_name(name) {
+            window.set_privacy_message("Use 1–32 lowercase letters, digits or hyphens.".into());
+            return;
+        }
+        if window.get_current_profile() == name {
+            window.set_privacy_message("This profile is already open here.".into());
+            return;
+        }
+        let launched = std::env::current_exe().and_then(|exe| {
+            std::process::Command::new(exe)
+                .arg("--profile")
+                .arg(name)
+                .spawn()
+        });
+        let message = match launched {
+            Ok(_) => "Profile launch requested.".into(),
+            Err(error) => format!("Could not launch profile: {error}").into(),
+        };
+        window.set_privacy_message(message);
     });
 
     let cookies_servo = servo.clone();
@@ -1044,6 +1237,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         show_active(&window, &select_tabs, &select_ready, previous);
     });
 
+    let cycle_tabs = tabs.clone();
+    let cycle_window = preview.as_weak();
+    preview.on_cycle_tab(move |direction| {
+        let selection = {
+            let tabs = cycle_tabs.borrow();
+            let count = tabs.views.len() as i32;
+            (count > 0).then(|| (tabs.active as i32 + direction).rem_euclid(count))
+        };
+        if let (Some(window), Some(index)) = (cycle_window.upgrade(), selection) {
+            window.invoke_select_tab(index);
+        }
+    });
+    let numbered_tabs = tabs.clone();
+    let numbered_window = preview.as_weak();
+    preview.on_numbered_tab(move |number| {
+        let Some(window) = numbered_window.upgrade() else {
+            return;
+        };
+        let Ok(number) = number.parse::<i32>() else {
+            return;
+        };
+        let count = numbered_tabs.borrow().views.len() as i32;
+        let index = if number == 9 { count - 1 } else { number - 1 };
+        window.invoke_select_tab(index);
+    });
+
     let close_tabs = tabs.clone();
     let close_ready = ready.clone();
     let close_window = preview.as_weak();
@@ -1064,6 +1283,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             removed
         };
         close_ready.journal.borrow_mut().clear(removed.id());
+        close_ready.ime_controls.borrow_mut().remove(&removed.id());
         show_active(&window, &close_tabs, &close_ready, Some(removed));
     });
 
@@ -1270,11 +1490,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         && address == SECOND_TAB_ADDRESS
                         && back =>
                 {
-                    smoke_click(&preview, slint::LogicalPosition::new(72., 16.));
+                    smoke_chord(
+                        &preview,
+                        slint::platform::Key::Control,
+                        slint::platform::Key::Tab.into(),
+                    );
                     SmokeStep::FirstTab
                 }
                 SmokeStep::FirstTab if destination && back && preview.get_active_tab() == 0 => {
-                    smoke_click(&preview, slint::LogicalPosition::new(216., 16.));
+                    smoke_chord(&preview, slint::platform::Key::Control, "2".into());
                     SmokeStep::CloseTab
                 }
                 SmokeStep::CloseTab
@@ -1342,6 +1566,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     SmokeStep::Backspace
                 }
                 SmokeStep::Backspace if pixel == Some([255, 165, 0, 255]) => {
+                    let mut composition = ime::Composition::default();
+                    composition.send(
+                        &webview,
+                        &winit::event::Ime::Preedit("\u{65e5}".into(), None),
+                    );
+                    composition.send(&webview, &winit::event::Ime::Commit("\u{65e5}".into()));
+                    SmokeStep::Composition
+                }
+                SmokeStep::Composition if pixel == Some([0, 128, 128, 255]) => {
                     use slint::platform::{Key, WindowEvent};
                     let control = Key::Control.into();
                     preview

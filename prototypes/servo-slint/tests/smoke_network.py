@@ -35,6 +35,8 @@ class Origin(http.server.BaseHTTPRequestHandler):
             "/same-profile": PROFILE_COOKIE,
             "/after-clear": "",
             "/restored": "",
+            "/ad-check": "",
+            "/blocked.js": "",
         }.get(path)
 
         if expected is None or cookie != expected:
@@ -42,13 +44,21 @@ class Origin(http.server.BaseHTTPRequestHandler):
             return
 
         self.send_response(200)
-        self.send_header("Content-Type", "text/html")
+        body = GREEN
+        content_type = "text/html"
+        if path == "/ad-check":
+            body = b"""<!doctype html><body style="background:navy">
+<script src="/blocked.js" onerror="document.body.style.background='green'"></script>"""
+        elif path == "/blocked.js":
+            body = b"document.body.style.background = 'red';"
+            content_type = "application/javascript"
+        self.send_header("Content-Type", content_type)
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Length", str(len(GREEN)))
+        self.send_header("Content-Length", str(len(body)))
         if path == "/seed":
             self.send_header("Set-Cookie", f"{PROFILE_COOKIE}; Path=/; Max-Age=3600; HttpOnly")
         self.end_headers()
-        self.wfile.write(GREEN)
+        self.wfile.write(body)
 
     def log_message(self, fmt, *args):
         pass
@@ -148,7 +158,7 @@ def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False, se
     env = os.environ.copy()
     for key in ("ROUTE_SMOKE_CA", "ROUTE_SMOKE_PROXY", "ROUTE_SMOKE_PROFILE", "ROUTE_SMOKE_SESSION", "ROUTE_SMOKE_CLEAR_COOKIES"):
         env.pop(key, None)
-    env["LOCALAPPDATA"] = str(work)
+    env["LOCALAPPDATA"] = env["XDG_DATA_HOME"] = str(work)
     if ca is not None:
         env["ROUTE_SMOKE_CA"] = str(ca)
     if proxy is not None:
@@ -197,6 +207,14 @@ def main(exe, openssl):
             browser(exe, http_url + "/restored", work, profile="session-check", session="restore")
             check(origin.requests[-2:] == [("/restored", ""), ("/restored", "")],
                   "opted-in profile restored its last tab after restart")
+
+            ad_profile = work / "ROUTE Browser" / "profiles" / "profile-ad-check"
+            ad_profile.mkdir(parents=True)
+            (ad_profile / "adblock.txt").write_text(f"|{http_url}/blocked.js|\n", encoding="utf-8")
+            browser(exe, http_url + "/ad-check", work, profile="ad-check")
+            check(origin.requests[-1] == ("/ad-check", "")
+                  and all(path != "/blocked.js" for path, _ in origin.requests),
+                  "adblock-rust blocked the script before any request reached the origin")
 
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(work / "site.pem", work / "site.key")

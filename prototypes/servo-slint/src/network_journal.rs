@@ -9,8 +9,16 @@ const LIMIT: usize = 100;
 pub struct NetworkJournal(HashMap<WebViewId, VecDeque<String>>);
 
 impl NetworkJournal {
-    pub fn record(&mut self, tab: WebViewId, method: &str, url: &Url, page: bool, redirect: bool) {
-        if let Some(entry) = request_entry(method, url, page, redirect) {
+    pub fn record(
+        &mut self,
+        tab: WebViewId,
+        method: &str,
+        url: &Url,
+        page: bool,
+        redirect: bool,
+        blocked: bool,
+    ) {
+        if let Some(entry) = request_entry(method, url, page, redirect, blocked) {
             push_entry(self.0.entry(tab).or_default(), entry);
         }
     }
@@ -31,14 +39,21 @@ fn push_entry(entries: &mut VecDeque<String>, entry: String) {
     entries.push_front(entry);
 }
 
-fn request_entry(method: &str, url: &Url, page: bool, redirect: bool) -> Option<String> {
+fn request_entry(
+    method: &str,
+    url: &Url,
+    page: bool,
+    redirect: bool,
+    blocked: bool,
+) -> Option<String> {
     if !matches!(url.scheme(), "http" | "https") {
         return None;
     }
-    let kind = match (page, redirect) {
-        (_, true) => "Redirect",
-        (true, false) => "Page",
-        (false, false) => "Resource",
+    let kind = match (page, redirect, blocked) {
+        (_, _, true) => "Blocked",
+        (_, true, false) => "Redirect",
+        (true, false, false) => "Page",
+        (false, false, false) => "Resource",
     };
     let method: String = method.chars().take(16).collect();
     Some(format!(
@@ -56,11 +71,11 @@ mod tests {
         let url = Url::parse("https://name:secret@example.com:8443/private?token=value#fragment")
             .unwrap();
         assert_eq!(
-            request_entry("GET", &url, true, false).as_deref(),
+            request_entry("GET", &url, true, false, false).as_deref(),
             Some("GET  https://example.com:8443  · Page")
         );
         let data = Url::parse("data:text/html,private").unwrap();
-        assert!(request_entry("GET", &data, true, false).is_none());
+        assert!(request_entry("GET", &data, true, false, false).is_none());
     }
 
     #[test]

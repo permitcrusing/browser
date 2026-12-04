@@ -7,7 +7,12 @@ use std::{
 
 use url::Url;
 
+#[cfg(windows)]
+const FILE: &str = "route-session.dpapi";
+#[cfg(not(windows))]
 const FILE: &str = "route-session-v1";
+#[cfg(windows)]
+const LEGACY_FILE: &str = "route-session-v1";
 const HEADER: &str = "route-session-v1";
 const MAX_TABS: usize = 32;
 const MAX_URL: usize = 4096;
@@ -39,17 +44,22 @@ impl Session {
     }
 
     pub fn load(directory: &Path) -> io::Result<Option<Self>> {
-        let file = match File::open(directory.join(FILE)) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
+        let Some(data) = read_session(&directory.join(FILE))? else {
+            #[cfg(windows)]
+            if let Some(legacy) = read_session(&directory.join(LEGACY_FILE))? {
+                let session =
+                    Self::decode(std::str::from_utf8(&legacy).map_err(io::Error::other)?)?;
+                session.save(directory)?;
+                remove_if_present(&directory.join(LEGACY_FILE))?;
+                return Ok(Some(session));
+            }
+            return Ok(None);
         };
-        let mut data = String::new();
-        file.take(MAX_FILE + 1).read_to_string(&mut data)?;
+        let data = crate::vault::open(&data, directory)?;
         if data.len() as u64 > MAX_FILE {
             return Err(io::Error::other("Saved session is too large"));
         }
-        Self::decode(&data).map(Some)
+        Self::decode(std::str::from_utf8(&data).map_err(io::Error::other)?).map(Some)
     }
 
     fn decode(data: &str) -> io::Result<Self> {
@@ -77,17 +87,17 @@ impl Session {
             .unwrap_or_default()
             .as_nanos();
         let temporary = directory.join(format!(".session-{}-{unique}.tmp", std::process::id()));
+        let mut data = format!("{HEADER}\n{}\n", self.active);
+        for url in &self.tabs {
+            data.push_str(url.as_ref().map_or("-", Url::as_str));
+            data.push('\n');
+        }
+        let encrypted = crate::vault::seal(data.as_bytes(), directory)?;
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&temporary)?;
-        let result = (|| {
-            writeln!(file, "{HEADER}\n{}", self.active)?;
-            for url in &self.tabs {
-                writeln!(file, "{}", url.as_ref().map_or("-", Url::as_str))?;
-            }
-            file.sync_all()
-        })();
+        let result = file.write_all(&encrypted).and_then(|()| file.sync_all());
         drop(file);
         let result = result.and_then(|()| fs::rename(&temporary, directory.join(FILE)));
         if result.is_err() {
@@ -97,10 +107,31 @@ impl Session {
     }
 
     pub fn clear(directory: &Path) -> io::Result<()> {
-        match fs::remove_file(directory.join(FILE)) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        }
+        #[cfg(windows)]
+        remove_if_present(&directory.join(LEGACY_FILE))?;
+        remove_if_present(&directory.join(FILE))
+    }
+}
+
+fn read_session(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    const MAX_ENVELOPE: u64 = MAX_FILE + 65536;
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut buffer = Vec::new();
+    file.take(MAX_ENVELOPE + 1).read_to_end(&mut buffer)?;
+    if buffer.len() as u64 > MAX_ENVELOPE {
+        return Err(io::Error::other("Saved session is too large"));
+    }
+    Ok(Some(buffer))
+}
+
+fn remove_if_present(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
     }
 }
 

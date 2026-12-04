@@ -59,6 +59,8 @@ jobs:
             ~/.cargo/registry
             servo-target
           key: servo-network-${{ matrix.os }}-${{ hashFiles('prototypes/servo-slint/Cargo.lock') }}
+          restore-keys: |
+            servo-network-${{ matrix.os }}-
       - name: Test and build Servo prototype
         shell: pwsh
         run: |
@@ -72,6 +74,12 @@ jobs:
             ~/.cargo/registry
             servo-target
           key: ${{ steps.servo-cache.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: ROUTE-Browser-Windows-x64
+          path: servo-target/debug/route-servo-slint-spike.exe
+          if-no-files-found: error
       - name: Run real network and profile checks
         if: runner.os == 'Linux'
         env:

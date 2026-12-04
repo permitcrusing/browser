@@ -13,15 +13,8 @@ pub struct Profile {
 
 impl Profile {
     pub fn open(name: &str) -> io::Result<Self> {
-        let local_data = env::var_os("LOCALAPPDATA")
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| io::Error::other("LOCALAPPDATA is required for persistent profiles"))?;
-        Self::open_under(
-            &PathBuf::from(local_data)
-                .join("ROUTE Browser")
-                .join("profiles"),
-            name,
-        )
+        let local_data = data_directory()?;
+        Self::open_under(&local_data.join("ROUTE Browser").join("profiles"), name)
     }
 
     fn open_under(root: &Path, name: &str) -> io::Result<Self> {
@@ -57,7 +50,22 @@ impl Profile {
     }
 }
 
-fn valid_name(name: &str) -> bool {
+fn data_directory() -> io::Result<PathBuf> {
+    let dir = if cfg!(windows) {
+        env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support"))
+    } else {
+        env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+    };
+    dir.filter(|path| path.is_absolute())
+        .ok_or_else(|| io::Error::other("No absolute user data directory is available"))
+}
+
+pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 32
         && name
