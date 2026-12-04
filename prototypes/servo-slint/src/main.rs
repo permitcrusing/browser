@@ -32,8 +32,66 @@ use slint::{
 use slint::winit_030::{EventResult as WinitEventResult, WinitWindowAccessor, winit};
 
 slint::slint! {
-    import { Button, CheckBox, LineEdit, ScrollView } from "std-widgets.slint";
+    import { Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView } from "std-widgets.slint";
+    component ChromeButton inherits Rectangle {
+        in property <string> label;
+        in property <bool> enabled: true;
+        in property <bool> selected;
+        in property <color> ink;
+        in property <color> fill;
+        callback clicked();
+        height: 30px;
+        min-width: caption.preferred-width + 16px;
+        border-radius: 6px;
+        background: (root.selected || (touch.has-hover && root.enabled)) ? root.fill : transparent;
+        border-width: keyboard.has-focus ? 1px : 0px;
+        border-color: root.ink;
+        accessible-role: button;
+        accessible-label: root.label;
+        accessible-enabled: root.enabled;
+        accessible-action-default => { if root.enabled { root.clicked(); } }
+        caption := Text {
+            text: root.label;
+            color: root.ink;
+            opacity: root.enabled ? 1 : 0.45;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        touch := TouchArea {
+            enabled: root.enabled;
+            clicked => { root.clicked(); }
+        }
+        keyboard := FocusScope {
+            enabled: root.enabled;
+            key-pressed(event) => {
+                if event.text == " " || event.text == Key.Return {
+                    if !event.repeat { root.clicked(); }
+                    return accept;
+                }
+                reject
+            }
+        }
+    }
+
     export component Preview inherits Window {
+        in-out property <int> appearance;
+        in property <bool> system-dark;
+        in property <string> connection-mode: "Direct connection";
+        out property <bool> dark: root.appearance == 2 || (root.appearance == 0 && root.system-dark);
+        private property <color> chrome: root.dark ? #202020 : #f0f0ef;
+        private property <color> field: root.dark ? #171717 : #fafaf9;
+        private property <color> selected: root.dark ? #363636 : #dededc;
+        private property <color> ink: root.dark ? #e6e6e6 : #252525;
+        private property <color> quiet: root.dark ? #bdbdbd : #585858;
+        private property <color> line: root.dark ? #424242 : #d5d5d1;
+        callback choose-appearance(int);
+        function update-widget-theme() {
+            Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light;
+        }
+        changed dark => { root.update-widget-theme(); }
+        background: root.chrome;
+        default-font-size: 13px;
         title: root.loading ? "ROUTE Browser — Loading…" : (root.private-window ? "ROUTE Browser — Private" : "ROUTE Browser — Servo preview");
         preferred-width: 640px;
         preferred-height: 420px;
@@ -96,7 +154,7 @@ slint::slint! {
         callback page-focus(bool);
         callback page-key(KeyEvent, bool);
 
-        init => { address-field.focus(); }
+        init => { root.update-widget-theme(); address-field.focus(); }
         changed active-tab => {
             let item-x = root.active-tab * 144px;
             let scroll-x = -strip.viewport-x;
@@ -173,83 +231,135 @@ slint::slint! {
 
             VerticalLayout {
                 HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 8px;
-                    spacing: 6px;
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 5px;
+                    Text {
+                        text: "ROUTE";
+                        color: root.ink;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
                     strip := ScrollView {
-                        height: 50px;
+                        height: 42px;
                         vertical-stretch: 0;
                         vertical-scrollbar-policy: always-off;
                         viewport-width: max(self.visible-width, root.tab-labels.length * 144px);
                         viewport-height: self.visible-height;
-                        for label[index] in root.tab-labels: Button {
+                        for label[index] in root.tab-labels: ChromeButton {
                             x: index * 144px;
-                            y: 1px;
+                            y: 6px;
                             width: 140px;
-                            text: label;
-                            primary: index == root.active-tab;
+                            label: label;
+                            ink: index == root.active-tab ? root.ink : root.quiet;
+                            fill: root.selected;
+                            selected: index == root.active-tab;
                             clicked => { root.select-tab(index); }
                         }
                     }
-                    Button {
-                        text: "New tab";
+                    ChromeButton {
+                        label: "+";
+                        accessible-label: "New tab";
+                        ink: root.ink;
+                        fill: root.selected;
                         clicked => { root.new-tab(); }
                     }
-                    Button {
-                        text: "Close tab";
+                    ChromeButton {
+                        label: "×";
+                        accessible-label: "Close tab";
+                        ink: root.ink;
+                        fill: root.selected;
                         clicked => { root.close-tab(); }
                     }
-                    Button {
-                        text: "Network";
-                        primary: root.inspector-open;
-                        clicked => {
-                            root.inspector-open = !root.inspector-open;
-                            if root.inspector-open { root.privacy-open = false; root.downloads-open = false; }
-                        }
+                    ComboBox {
+                        width: 103px;
+                        model: ["System", "Light", "Dark"];
+                        current-index: root.appearance;
+                        selected(_) => { root.choose-appearance(self.current-index); }
                     }
-                    Button {
-                        text: "Privacy";
-                        primary: root.privacy-open;
+                }
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    padding-bottom: 7px;
+                    spacing: 4px;
+                    ChromeButton {
+                        label: "←";
+                        accessible-label: "Back";
+                        ink: root.ink;
+                        fill: root.selected;
+                        enabled: root.can-go-back;
+                        clicked => { root.go-back(); }
+                    }
+                    ChromeButton {
+                        label: "→";
+                        accessible-label: "Forward";
+                        ink: root.ink;
+                        fill: root.selected;
+                        enabled: root.can-go-forward;
+                        clicked => { root.go-forward(); }
+                    }
+                    ChromeButton {
+                        label: "↻";
+                        accessible-label: "Reload";
+                        ink: root.ink;
+                        fill: root.selected;
+                        clicked => { root.reload(); }
+                    }
+                    ChromeButton {
+                        label: "Privacy";
+                        ink: root.ink;
+                        fill: root.selected;
+                        selected: root.privacy-open;
                         clicked => {
                             root.privacy-open = !root.privacy-open;
                             if root.privacy-open { root.inspector-open = false; root.downloads-open = false; }
                         }
                     }
-                    Button {
-                        text: "Downloads";
-                        primary: root.downloads-open;
+                    Rectangle {
+                        height: 32px;
+                        horizontal-stretch: 1;
+                        border-radius: 6px;
+                        background: root.field;
+                        border-width: address-field.has-focus ? 1px : 0px;
+                        border-color: root.quiet;
+                        Text {
+                            x: 9px;
+                            height: parent.height;
+                            text: "example.com";
+                            visible: root.address == "";
+                            color: root.quiet;
+                            vertical-alignment: center;
+                        }
+                        address-field := TextInput {
+                            x: 9px;
+                            width: parent.width - 18px;
+                            height: parent.height;
+                            text <=> root.address;
+                            color: root.ink;
+                            selection-background-color: root.ink;
+                            selection-foreground-color: root.field;
+                            vertical-alignment: center;
+                            single-line: true;
+                            accessible-label: "Address";
+                            accepted => { root.navigate(self.text); }
+                        }
+                    }
+                    ChromeButton {
+                        label: "Go";
+                        ink: root.ink;
+                        fill: root.selected;
+                        clicked => { root.navigate(root.address); }
+                    }
+                    ChromeButton {
+                        label: "Downloads";
+                        ink: root.ink;
+                        fill: root.selected;
+                        selected: root.downloads-open;
                         clicked => {
                             root.downloads-open = !root.downloads-open;
                             if root.downloads-open { root.privacy-open = false; root.inspector-open = false; }
                         }
-                    }
-                }
-                HorizontalLayout {
-                    padding: 8px;
-                    spacing: 8px;
-                    Button {
-                        text: "Back";
-                        enabled: root.can-go-back;
-                        clicked => { root.go-back(); }
-                    }
-                    Button {
-                        text: "Forward";
-                        enabled: root.can-go-forward;
-                        clicked => { root.go-forward(); }
-                    }
-                    Button {
-                        text: "Reload";
-                        clicked => { root.reload(); }
-                    }
-                    address-field := LineEdit {
-                        horizontal-stretch: 1;
-                        text <=> root.address;
-                        placeholder-text: "example.com";
-                        accepted => { root.navigate(self.text); }
-                    }
-                    Button {
-                        text: "Go";
-                        clicked => { root.navigate(root.address); }
                     }
                 }
                 if root.navigation-error != "": Text {
@@ -385,7 +495,7 @@ slint::slint! {
                     Rectangle {
                         width: parent.width;
                         height: 2px;
-                        background: #527fea;
+                        background: root.quiet;
                         visible: root.loading;
                         z: 1;
                     }
@@ -443,6 +553,29 @@ slint::slint! {
                                 source: root.frame;
                                 image-fit: fill;
                             }
+                        }
+                    }
+                }
+                Rectangle { height: 1px; background: root.line; }
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 8px;
+                    height: 31px;
+                    Text {
+                        text: (root.private-window ? "Private" : root.current-profile) + " · " + root.connection-mode;
+                        color: root.quiet;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    ChromeButton {
+                        label: "Network Inspector";
+                        ink: root.ink;
+                        fill: root.selected;
+                        selected: root.inspector-open;
+                        clicked => {
+                            root.inspector-open = !root.inspector-open;
+                            if root.inspector-open { root.privacy-open = false; root.downloads-open = false; }
                         }
                     }
                 }
@@ -854,6 +987,11 @@ fn connect_page_keyboard(preview: &Preview, tabs: &SharedTabs, ready: &Rc<FrameR
     let mut last_ime_view = None;
     let mut composition = ime::Composition::default();
     preview.window().on_winit_window_event(move |_, event| {
+        if let winit::event::WindowEvent::ThemeChanged(theme) = event {
+            if let Some(window) = ime_window.upgrade() {
+                window.set_system_dark(*theme == winit::window::Theme::Dark);
+            }
+        }
         let winit::event::WindowEvent::Ime(event) = event else {
             return WinitEventResult::Propagate;
         };
@@ -1090,14 +1228,49 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None | Some("--profile" | "--private") => false,
         Some(_) => return Err(io::Error::other("Unrecognized argument").into()),
     };
+    let appearance_smoke = network_smoke
+        .as_ref()
+        .and_then(|_| std::env::var("ROUTE_SMOKE_APPEARANCE").ok());
     let received_frame = Rc::new(Cell::new(None));
     let frame_seen = received_frame.clone();
     let deadline = Instant::now() + Duration::from_secs(30);
     let preview = Preview::new()?;
     preview.set_private_window(private_window);
+    if !prefs.network_http_proxy_uri.is_empty() || !prefs.network_https_proxy_uri.is_empty() {
+        preview.set_connection_mode("Proxy configured".into());
+    }
     let profile_directory = profile
         .as_ref()
         .map(|profile| profile.directory().to_owned());
+    let appearance_path = profile_directory
+        .as_ref()
+        .map(|directory| directory.join("appearance"));
+    if let Some(saved) = appearance_path
+        .as_ref()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+    {
+        preview.set_appearance(match saved.as_str() {
+            "light" => 1,
+            "dark" => 2,
+            _ => 0,
+        });
+    }
+    let appearance_window = preview.as_weak();
+    preview.on_choose_appearance(move |choice| {
+        if let Some(window) = appearance_window.upgrade() {
+            let saved = match choice {
+                1 => "light",
+                2 => "dark",
+                _ => "system",
+            };
+            window.set_appearance(choice);
+            if let Some(path) = &appearance_path {
+                if let Err(error) = std::fs::write(path, saved) {
+                    eprintln!("Could not save appearance: {error}");
+                }
+            }
+        }
+    });
     let saved_session = profile_directory
         .as_deref()
         .map(session::Session::load)
@@ -1833,9 +2006,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
-    let result = preview.run();
+    preview.show()?;
+    preview.window().with_winit_window(|window| {
+        preview.set_system_dark(window.theme() == Some(winit::window::Theme::Dark));
+    });
+    if appearance_smoke.as_deref() == Some("restore")
+        && (preview.get_appearance() != 2 || !preview.get_dark())
+    {
+        return Err(io::Error::other("Dark appearance did not survive restart").into());
+    }
+    if appearance_smoke.as_deref() == Some("save") {
+        preview.invoke_choose_appearance(0);
+        preview.set_system_dark(true);
+        assert!(preview.get_dark());
+        preview.set_system_dark(false);
+        assert!(!preview.get_dark());
+        preview.invoke_choose_appearance(1);
+        preview.set_system_dark(true);
+        assert!(!preview.get_dark());
+        preview.invoke_choose_appearance(2);
+        preview.set_system_dark(false);
+        assert!(preview.get_dark());
+    }
+    let result = slint::run_event_loop();
+    let hide = preview.hide();
     timer.stop();
     result?;
+    hide?;
     if restore_tabs.get() {
         if let Some(directory) = profile_directory.as_deref() {
             let tabs = session_tabs.borrow();

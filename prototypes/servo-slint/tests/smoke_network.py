@@ -176,9 +176,9 @@ def certificates(work, openssl):
     )
 
 
-def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False, session=None, clear_cookies=False, private=False, download=False, cancel_download=False):
+def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False, session=None, clear_cookies=False, private=False, download=False, cancel_download=False, appearance=None):
     env = os.environ.copy()
-    for key in ("ROUTE_SMOKE_CA", "ROUTE_SMOKE_PROXY", "ROUTE_SMOKE_PROFILE", "ROUTE_SMOKE_SESSION", "ROUTE_SMOKE_CLEAR_COOKIES", "ROUTE_SMOKE_PRIVATE", "ROUTE_SMOKE_DOWNLOAD"):
+    for key in ("ROUTE_SMOKE_CA", "ROUTE_SMOKE_PROXY", "ROUTE_SMOKE_PROFILE", "ROUTE_SMOKE_SESSION", "ROUTE_SMOKE_CLEAR_COOKIES", "ROUTE_SMOKE_PRIVATE", "ROUTE_SMOKE_DOWNLOAD", "ROUTE_SMOKE_APPEARANCE"):
         env.pop(key, None)
     env["LOCALAPPDATA"] = env["XDG_DATA_HOME"] = str(work)
     if ca is not None:
@@ -200,6 +200,9 @@ def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False, se
     elif download:
         env["ROUTE_SMOKE_DOWNLOAD"] = "1"
 
+    if appearance is not None:
+        env["ROUTE_SMOKE_APPEARANCE"] = appearance
+
     mode = "--smoke-network-failure" if fail else "--smoke-network"
     subprocess.run([exe, mode, url], env=env, check=True, timeout=45)
 
@@ -220,6 +223,11 @@ def main(exe, openssl):
             http_url = f"http://127.0.0.1:{origin.server_port}"
             browser(exe, http_url + "/http", work)
             check(origin.requests == [("/http", "")], "direct HTTP reached the origin")
+
+            browser(exe, http_url + "/http", work, profile="appearance", appearance="save")
+            browser(exe, http_url + "/http", work, profile="appearance", appearance="restore")
+            check(origin.requests[-2:] == [("/http", ""), ("/http", "")],
+                  "all three appearance modes worked and dark persisted across a profile restart")
 
             browser(exe, http_url + "/seed", work, profile="personal")
             browser(exe, http_url + "/other-profile", work, profile="work")
