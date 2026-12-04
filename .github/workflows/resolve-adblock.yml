@@ -1,0 +1,26 @@
+name: Resolve adblock dependencies
+on:
+  push:
+    branches: [route/adblock-check]
+permissions:
+  contents: read
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.100.0 --profile minimal
+      - name: Resolve dependencies and print lockfile delta
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          manifest = Path('prototypes/servo-slint/Cargo.toml')
+          value = manifest.read_text().replace('http = "1"', 'http = "1"\nadblock = "=0.13.6"').replace('"renderer-software"]', '"renderer-software", "unstable-winit-030"]')
+          value += '\n[target.\'cfg(windows)\'.dependencies]\nwindows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }\nring = "=0.17.14"\n'
+          manifest.write_text(value)
+          PY
+          cargo +1.100.0 update --workspace --manifest-path prototypes/servo-slint/Cargo.toml
+          echo ROUTE_LOCK_DIFF_BEGIN
+          git diff --no-color -- prototypes/servo-slint/Cargo.lock
+          echo ROUTE_LOCK_DIFF_END
