@@ -143,8 +143,10 @@ impl PendingFile {
         })
     }
 
-    fn commit(self) -> io::Result<PathBuf> {
-        self.file.as_ref().expect("pending file").sync_all()?;
+    fn commit(mut self) -> io::Result<PathBuf> {
+        let file = self.file.take().expect("pending file");
+        file.sync_all()?;
+        drop(file);
         // A hard link publishes a complete file and atomically refuses to replace an existing one.
         fs::hard_link(&self.temporary, &self.target)?;
         Ok(self.target.clone())
@@ -256,5 +258,39 @@ mod tests {
             safe_name(&Url::parse("https://example.com/").unwrap()),
             "file"
         );
+    }
+
+    #[test]
+    fn completed_download_never_replaces_existing_file() -> io::Result<()> {
+        let path = std::env::temp_dir().join(format!(
+            "route-downloads-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let test = (|| {
+            let mut pending = PendingFile::create(&path, "test.bin")?;
+            pending.file.as_mut().unwrap().write_all(b"new")?;
+            let temporary = pending.temporary.clone();
+            let target = pending.target.clone();
+            fs::write(&target, b"existing")?;
+            assert_eq!(
+                pending.commit().unwrap_err().kind(),
+                io::ErrorKind::AlreadyExists
+            );
+            assert!(!temporary.exists());
+            assert_eq!(fs::read(&target)?, b"existing");
+
+            let mut pending = PendingFile::create(&path, "test.bin")?;
+            pending.file.as_mut().unwrap().write_all(b"complete")?;
+            let temporary = pending.temporary.clone();
+            assert_eq!(fs::read(pending.commit()?)?, b"complete");
+            assert!(!temporary.exists());
+            Ok(())
+        })();
+        let cleanup = fs::remove_dir_all(&path);
+        test.and(cleanup)
     }
 }
