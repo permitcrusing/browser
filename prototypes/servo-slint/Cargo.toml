@@ -1,0 +1,24 @@
+[package]
+name = "route-servo-slint-spike"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+servo = { version = "=0.8.0", default-features = false, features = ["baked-in-resources", "js_jit"] }
+slint = { version = "=1.16.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "unstable-winit-030"] }
+dpi = "0.1"
+url = "2"
+http = "1"
+http-body-util = "=0.1.5"
+hyper = "=1.13.0"
+servo-net = "=0.8.0"
+tokio = { version = "=1.54.1", features = ["macros", "net", "rt", "sync", "time"] }
+adblock = "=0.13.6"
+servo-embedder-traits = "=0.8.0"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+ring = "=0.17.14"
+
+[workspace]
+resolver = "3"
