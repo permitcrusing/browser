@@ -53,8 +53,17 @@ jobs:
         run: |
           $prefix = Join-Path $env:RUNNER_TEMP "gstreamer-msvc"
           $installer = Join-Path $env:RUNNER_TEMP "gstreamer-1.28.9.exe"
-          Invoke-WebRequest -Uri "https://gstreamer.freedesktop.org/data/pkg/windows/1.28.9/msvc/gstreamer-1.0-msvc-x86_64-1.28.9.exe" -OutFile $installer
-          $install = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT', '/NORESTART', '/TYPE=devel', ('/DIR="' + $prefix + '"')) -WindowStyle Hidden -Wait -PassThru
+          Write-Host "Downloading the pinned GStreamer Windows SDK"
+          curl.exe --fail --location --retry 2 --connect-timeout 20 --max-time 180 --output $installer "https://gstreamer.freedesktop.org/data/pkg/windows/1.28.9/msvc/gstreamer-1.0-msvc-x86_64-1.28.9.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Write-Host "Downloaded $((Get-Item -LiteralPath $installer).Length) bytes; installing SDK"
+          $log = Join-Path $env:RUNNER_TEMP "route-gstreamer-install.log"
+          $install = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', '/TYPE=devel', ('/DIR="' + $prefix + '"'), ('/LOG="' + $log + '"')) -WindowStyle Hidden -PassThru
+          if (!$install.WaitForExit(180000)) {
+            Stop-Process -Id $install.Id -Force
+            if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 30 }
+            throw "GStreamer installer timed out"
+          }
           if ($install.ExitCode) { throw "GStreamer installer exited with $($install.ExitCode)" }
           $llvm = Join-Path $env:ProgramFiles "LLVM/bin"
           if (!(Test-Path (Join-Path $llvm "libclang.dll"))) { throw "LLVM libclang.dll is missing" }
