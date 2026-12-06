@@ -991,6 +991,7 @@ enum SmokeStep {
 }
 
 const MAX_SURFACE_EDGE: f32 = 4096.0;
+const MAX_SURFACE_PIXELS: f32 = 4_194_304.0;
 const RESIZE_PAGE: &str = r#"<!doctype html>
 <style>
 html { background: green }
@@ -1006,7 +1007,10 @@ fn viewport(width: f32, height: f32, dpi: f32) -> Option<(PhysicalSize<u32>, f32
     if width <= 0. || height <= 0. {
         return None;
     }
-    let scale = dpi.min(MAX_SURFACE_EDGE / width.max(height));
+    // Bound the CPU readback and the copy into Slint on large or high-DPI windows.
+    let scale = dpi
+        .min(MAX_SURFACE_EDGE / width.max(height))
+        .min((MAX_SURFACE_PIXELS / (width * height)).sqrt());
     let physical = |dimension: f32| (dimension * scale).round().max(1.) as u32;
     Some((PhysicalSize::new(physical(width), physical(height)), scale))
 }
@@ -2264,8 +2268,12 @@ mod tests {
             Some((PhysicalSize::new(960, 540), 1.5))
         );
         assert_eq!(
-            viewport(4096., 2048., 2.),
-            Some((PhysicalSize::new(4096, 2048), 1.))
+            viewport(8192., 1024., 2.),
+            Some((PhysicalSize::new(4096, 512), 0.5))
+        );
+        assert_eq!(
+            viewport(4096., 4096., 2.),
+            Some((PhysicalSize::new(2048, 2048), 0.5))
         );
         assert!(viewport(0., 360., 1.).is_none());
     }
