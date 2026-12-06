@@ -1,31 +1,11 @@
 # ROUTE Browser
 
-ROUTE — проект браузера на Rust с движком Servo. Первая целевая платформа — Windows x64 (MSVC), затем Linux и macOS.
+ROUTE — экспериментальный браузер на Rust с движком Servo и оболочкой Slint. Первая целевая платформа — Windows x64. Linux и macOS ARM64 также собираются в CI.
 
-В репозитории есть Cargo workspace и библиотека `route-core`. Она проверяет решение о маршруте для профиля. Режим обязательного прокси возвращает блокировку, когда прокси недоступен. Политика пока не подключена к сетевому стеку.
+- [Рабочая ветка и исходный код](https://github.com/permitcrusing/browser/tree/route/bootstrap)
+- [Сборки Windows x64](https://github.com/permitcrusing/browser/actions/workflows/servo-network.yml?query=branch%3Aroute%2Fbootstrap)
+- [Дорожная карта](https://github.com/permitcrusing/browser/blob/route/bootstrap/docs/roadmap.md)
+- [Запуск и сборка](https://github.com/permitcrusing/browser/blob/route/bootstrap/prototypes/servo-slint/README.md)
+- [Модель угроз](https://github.com/permitcrusing/browser/blob/route/bootstrap/docs/threat-model.md)
 
-## Сборка и тесты
-
-Нужны Rust 1.85+ и инструменты MSVC для Windows x64.
-
-```powershell
-cargo fmt --all -- --check
-cargo build --workspace --locked
-cargo clippy --workspace --locked --all-targets -- -D warnings
-cargo test --workspace --locked
-```
-
-GitHub Actions выполняет эти проверки на Windows.
-
-## Прототип Servo и Slint
-
-[Экспериментальный прототип](prototypes/servo-slint/README.md) находится в отдельном Cargo workspace. Связка Servo 0.8.0 и Slint 1.16.1 прошла `cargo check --locked`, полную сборку и тестовый запуск на Windows x64. В адресной строке можно открыть HTTP(S)-адрес или набрать домен без схемы. По умолчанию используется HTTPS. Вкладки сохраняют независимую историю и открываются через Ctrl+T. Кнопки Back, Forward и Reload управляют историей и перезагрузкой страницы. Те же команды доступны через Alt+←, Alt+→, Ctrl+R и F5. Индикатор показывает, когда Servo загружает страницу. Servo отрисовывает страницу, а прототип передаёт её RGBA-кадр в Slint. Клики, прокрутка и базовый ввод с клавиатуры на странице передаются в Servo. Ctrl+L выделяет адрес в адресной строке. При изменении размера окна Servo пересчитывает раскладку страницы. Панель Network показывает ограниченный журнал запросов активной вкладки. Privacy Center очищает cookies и HTTP-кэш профиля и включает восстановление вкладок.
-
-## Архитектура
-
-- [Servo, Slint, Winit и WGPU](docs/adr/0001-engine-and-shell.md)
-- [Процессы, профили и сетевые политики](docs/adr/0002-processes-and-network.md)
-- [Route Vault](docs/adr/0003-route-vault.md)
-- [Модель угроз](docs/threat-model.md)
-
-Прототип поддерживает отдельный каталог для каждого именованного профиля. Панель **Downloads** сохраняет файлы по HTTP(S)-адресу в текущий именованный профиль. Именованные профили могут настраивать собственный HTTP CONNECT-прокси для коннектора Servo. Изолированные контейнеры, загрузки по ссылкам страниц и системное ограничение исходящего трафика остаются в плане. Прототип фильтрует ресурсы страниц через adblock-rust и шифрует сохранённую сессию профиля на Windows. Стандартные сочетания клавиш будут реализованы в оболочке. Поддержка расширений отложена.
+Чтобы попробовать прототип на Windows, выбери успешный запуск CI, скачай **ROUTE-Browser-Windows-x64** из раздела **Artifacts**, распакуй ZIP и открой `route-servo-slint.exe`.

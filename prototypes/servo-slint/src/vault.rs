@@ -53,6 +53,41 @@ pub fn open_session(data: &[u8], profile: &Path) -> io::Result<Vec<u8>> {
     }
 }
 
+pub fn seal_contact(data: &[u8], profile: &Path) -> io::Result<Vec<u8>> {
+    #[cfg(windows)]
+    return seal(data, &contact_scope(profile)?);
+    #[cfg(not(windows))]
+    {
+        let _ = (data, profile);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Encrypted autofill is available on Windows",
+        ))
+    }
+}
+
+pub fn open_contact(data: &[u8], profile: &Path) -> io::Result<Vec<u8>> {
+    #[cfg(windows)]
+    return open(data, &contact_scope(profile)?);
+    #[cfg(not(windows))]
+    {
+        let _ = (data, profile);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Encrypted autofill is available on Windows",
+        ))
+    }
+}
+
+#[cfg(windows)]
+fn contact_scope(profile: &Path) -> io::Result<Vec<u8>> {
+    let name = profile
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| io::Error::other("Invalid Route Vault profile scope"))?;
+    Ok(format!("ROUTE Browser Contact v1:{name}").into_bytes())
+}
+
 #[cfg(windows)]
 fn seal(data: &[u8], scope: &[u8]) -> io::Result<Vec<u8>> {
     {

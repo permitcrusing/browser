@@ -2,6 +2,7 @@
 
 mod adblocker;
 mod address;
+mod autofill;
 mod downloads;
 mod ime;
 mod network_journal;
@@ -127,6 +128,14 @@ slint::slint! {
         callback open-private();
         in property <bool> persistent-profile;
         in property <bool> restore-tabs;
+        in property <bool> contact-autofill-available;
+        in-out property <bool> contact-settings-open;
+        in-out property <string> contact-name;
+        in-out property <string> contact-email;
+        in-out property <string> contact-message;
+        callback save-contact(string, string);
+        callback fill-contact();
+        callback clear-contact();
         in property <bool> clearing-cookies;
         in property <bool> clear-cookies-on-exit;
         callback set-clear-cookies-on-exit(bool);
@@ -470,6 +479,37 @@ slint::slint! {
                         Button {
                             text: "Clear HTTP cache";
                             clicked => { root.clear-http-cache(); }
+                        }
+                    }
+                    if root.contact-autofill-available: Button {
+                        text: "Contact autofill";
+                        clicked => { root.contact-settings-open = !root.contact-settings-open; }
+                    }
+                    if root.contact-autofill-available && root.contact-settings-open: VerticalLayout {
+                        spacing: 5px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            LineEdit { text <=> root.contact-name; placeholder-text: "Full name"; }
+                            LineEdit { text <=> root.contact-email; placeholder-text: "Email address"; }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Button {
+                                text: "Save contact";
+                                clicked => { root.save-contact(root.contact-name, root.contact-email); }
+                            }
+                            Button {
+                                text: "Fill focused form";
+                                clicked => { root.fill-contact(); }
+                            }
+                            Button {
+                                text: "Delete";
+                                clicked => { root.clear-contact(); }
+                            }
+                        }
+                        if root.contact-message != "": Text {
+                            text: root.contact-message;
+                            overflow: elide;
                         }
                     }
                     Text {
@@ -1062,6 +1102,82 @@ fn servo_key(text: &str) -> Option<Key> {
     })
 }
 
+fn connect_contact_autofill(preview: &Preview, tabs: &SharedTabs, profile: &std::path::Path) {
+    preview.set_contact_autofill_available(true);
+    let save_path = profile.to_owned();
+    let save_window = preview.as_weak();
+    preview.on_save_contact(move |name, email| {
+        let Some(window) = save_window.upgrade() else {
+            return;
+        };
+        let contact = autofill::Contact {
+            name: name.trim().into(),
+            email: email.trim().into(),
+        };
+        match contact.save(&save_path) {
+            Ok(()) => {
+                window.set_contact_name("".into());
+                window.set_contact_email("".into());
+                window.set_contact_message("Contact saved in Route Vault.".into());
+            }
+            Err(error) => window.set_contact_message(error.to_string().into()),
+        }
+    });
+    let clear_path = profile.to_owned();
+    let clear_window = preview.as_weak();
+    preview.on_clear_contact(move || {
+        if let Some(window) = clear_window.upgrade() {
+            let message = match autofill::Contact::clear(&clear_path) {
+                Ok(()) => "Saved contact deleted.".into(),
+                Err(error) => error.to_string(),
+            };
+            window.set_contact_name("".into());
+            window.set_contact_email("".into());
+            window.set_contact_message(message.into());
+        }
+    });
+    let fill_path = profile.to_owned();
+    let fill_tabs = tabs.clone();
+    let fill_window = preview.as_weak();
+    preview.on_fill_contact(move || {
+        let Some(window) = fill_window.upgrade() else {
+            return;
+        };
+        let Some(view) = fill_tabs.borrow().active() else {
+            return;
+        };
+        let Some(url) = view.url().filter(|url| url.scheme() == "https") else {
+            window.set_contact_message("Open an HTTPS page first.".into());
+            return;
+        };
+        let contact = match autofill::Contact::load(&fill_path) {
+            Ok(contact) => contact,
+            Err(error) => {
+                window.set_contact_message(if error.kind() == io::ErrorKind::NotFound {
+                    "Save contact information first.".into()
+                } else {
+                    error.to_string().into()
+                });
+                return;
+            }
+        };
+        let reply = window.as_weak();
+        view.evaluate_javascript(
+            contact.script(&url.origin().ascii_serialization()),
+            move |result| {
+                if let Some(window) = reply.upgrade() {
+                    let message = if matches!(result, Ok(embedder_traits::JSValue::Boolean(true))) {
+                        "Contact filled. Review the page before submitting."
+                    } else {
+                        "Focus an empty contact field in an HTTPS form on this site."
+                    };
+                    window.set_contact_message(message.into());
+                }
+            },
+        );
+    });
+}
+
 fn connect_page_keyboard(preview: &Preview, tabs: &SharedTabs, ready: &Rc<FrameReady>) {
     let ime_ready = ready.clone();
     let ime_window = preview.as_weak();
@@ -1592,6 +1708,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     let shutdown_cookies = servo.clone();
+    if cfg!(windows) {
+        if let Some(directory) = profile_directory.as_deref() {
+            connect_contact_autofill(&preview, &tabs, directory);
+        }
+    }
     let cookies_servo = servo.clone();
     let cookies_window = preview.as_weak();
     preview.on_clear_cookies(move || {
