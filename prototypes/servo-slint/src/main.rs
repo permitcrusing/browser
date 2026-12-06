@@ -1956,10 +1956,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         network_smoke.is_some() && std::env::var("ROUTE_SMOKE_DOWNLOAD").as_deref() == Ok("1");
     let report_startup = smoke && std::env::var("ROUTE_BENCH_STARTUP").as_deref() == Ok("1");
     let mut first_frame_reported = false;
-    let mut next_frame = Instant::now();
-    let mut redraw_scheduled = false;
-    let mut frame_pending = false;
-    let mut presented_viewport = None;
     let mut smoke_step = SmokeStep::Start;
     let mut observed_frame = None;
 
@@ -2064,31 +2060,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             preview.invoke_navigate(test.input.as_str().into());
             smoke_step = SmokeStep::Network;
         }
-        if ready.dirty.replace(false) {
-            webview.paint();
-            frame_pending = true;
-        }
-        if !frame_pending {
+        if !ready.dirty.replace(false) {
             return;
         }
-        let now = Instant::now();
-        let target = (webview.id(), size);
-        if presented_viewport == Some(target) && now < next_frame {
-            if !redraw_scheduled {
-                redraw_scheduled = true;
-                let window = preview.as_weak();
-                Timer::single_shot(next_frame - now, move || {
-                    if let Some(window) = window.upgrade() {
-                        window.invoke_pump();
-                    }
-                });
-            }
-            return;
-        }
-        redraw_scheduled = false;
-        frame_pending = false;
-        presented_viewport = Some(target);
-        next_frame = now + Duration::from_millis(16);
+        webview.paint();
         if !smoke && preview.get_new_tab_page() {
             return;
         }
