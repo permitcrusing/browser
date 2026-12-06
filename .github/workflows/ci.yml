@@ -1,0 +1,24 @@
+name: Workspace CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: rustup toolchain install 1.85.0 --profile minimal --component rustfmt --component clippy
+      - name: Format
+        run: cargo +1.85.0 fmt --all -- --check
+      - name: Build
+        run: cargo +1.85.0 build --workspace --locked
+      - name: Lint
+        run: cargo +1.85.0 clippy --workspace --locked --all-targets -- -D warnings
+      - name: Test
+        run: cargo +1.85.0 test --workspace --locked

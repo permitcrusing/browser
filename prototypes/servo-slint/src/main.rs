@@ -1,0 +1,2462 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
+mod adblocker;
+mod address;
+mod autofill;
+mod downloads;
+mod ime;
+mod network_journal;
+mod network_smoke;
+mod profile;
+mod session;
+mod vault;
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    io,
+    rc::{Rc, Weak},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use address::web_address;
+use dpi::PhysicalSize;
+use servo::{
+    Code, DeviceIntPoint, DeviceIntRect, DevicePoint, EmbedderControl, EmbedderControlId,
+    EventLoopWaker, InputEvent, Key, KeyState, KeyboardEvent, LoadStatus, Location, Modifiers,
+    MouseButton, MouseButtonAction, MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent,
+    NamedKey, ServoBuilder, SoftwareRenderingContext, WebView, WebViewBuilder, WebViewDelegate,
+    WebViewId, WheelDelta, WheelEvent, WheelMode,
+};
+use slint::{
+    Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel,
+};
+
+use slint::winit_030::{EventResult as WinitEventResult, WinitWindowAccessor, winit};
+
+slint::slint! {
+    import { Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView } from "std-widgets.slint";
+    component ChromeButton inherits Rectangle {
+        in property <string> label;
+        in property <bool> enabled: true;
+        in property <bool> selected;
+        in property <color> ink;
+        in property <color> fill;
+        callback clicked();
+        height: 30px;
+        horizontal-stretch: 0;
+        min-width: caption.preferred-width + 16px;
+        border-radius: 6px;
+        background: (root.selected || (touch.has-hover && root.enabled)) ? root.fill : transparent;
+        border-width: keyboard.has-focus ? 1px : 0px;
+        border-color: root.ink;
+        accessible-role: button;
+        accessible-label: root.label;
+        accessible-enabled: root.enabled;
+        accessible-action-default => { if root.enabled { root.clicked(); } }
+        caption := Text {
+            text: root.label;
+            color: root.ink;
+            opacity: root.enabled ? 1 : 0.45;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        keyboard := FocusScope {
+            enabled: root.enabled;
+            touch := TouchArea {
+                enabled: root.enabled;
+                clicked => { root.clicked(); }
+            }
+            key-pressed(event) => {
+                if event.text == " " || event.text == Key.Return {
+                    if !event.repeat { root.clicked(); }
+                    return accept;
+                }
+                reject
+            }
+        }
+    }
+
+    export component Preview inherits Window {
+        in-out property <int> appearance;
+        in property <bool> system-dark;
+        in property <string> connection-mode: "Direct connection";
+        out property <bool> dark: root.appearance == 2 || (root.appearance == 0 && root.system-dark);
+        private property <color> chrome: root.dark ? #202020 : #f0f0ef;
+        private property <color> field: root.dark ? #171717 : #fafaf9;
+        private property <color> selected: root.dark ? #363636 : #dededc;
+        private property <color> ink: root.dark ? #e6e6e6 : #252525;
+        private property <color> quiet: root.dark ? #bdbdbd : #585858;
+        private property <color> line: root.dark ? #424242 : #d5d5d1;
+        callback choose-appearance(int);
+        function update-widget-theme() {
+            Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light;
+        }
+        changed dark => { root.update-widget-theme(); }
+        background: root.chrome;
+        default-font-size: 13px;
+        title: root.loading ? "ROUTE Browser — Loading…" : (root.private-window ? "ROUTE Browser — Private" : "ROUTE Browser — Servo preview");
+        preferred-width: 860px;
+        preferred-height: 560px;
+        min-width: 440px;
+        min-height: root.inspector-open ? 355px : 240px;
+        out property <length> page-width: page-area.width;
+        out property <length> page-height: page-area.height;
+        out property <length> page-top: page-area.y;
+        out property <length> page-left: page-area.x;
+        callback request-pump();
+        callback pump();
+        changed page-width => { root.request-pump(); }
+        changed page-height => { root.request-pump(); }
+        in property <image> frame;
+        in property <bool> new-tab-page: true;
+        in-out property <bool> inspector-open;
+        in-out property <bool> privacy-open;
+        in-out property <bool> downloads-open;
+        in-out property <string> download-address;
+        in property <[string]> download-rows;
+        in property <string> download-message;
+        callback start-download(string);
+        callback cancel-downloads();
+        in property <string> current-profile;
+        in property <bool> private-window;
+        callback open-private();
+        in property <bool> persistent-profile;
+        in property <bool> restore-tabs;
+        in property <bool> contact-autofill-available;
+        in-out property <bool> contact-settings-open;
+        in-out property <string> contact-name;
+        in-out property <string> contact-email;
+        in-out property <string> contact-message;
+        callback save-contact(string, string);
+        callback fill-contact();
+        callback clear-contact();
+        in property <bool> clearing-cookies;
+        in property <bool> clear-cookies-on-exit;
+        callback set-clear-cookies-on-exit(bool);
+        in-out property <bool> block-ads: true;
+        in-out property <string> privacy-message;
+        callback set-restore-tabs(bool);
+        callback clear-cookies();
+        callback clear-site-cookies();
+        callback clear-http-cache();
+        in property <[string]> request-rows;
+        callback refresh-inspector();
+        callback clear-inspector();
+        changed inspector-open => { root.refresh-inspector(); }
+        in property <bool> loading: true;
+        in property <[string]> tab-labels;
+        in property <int> active-tab;
+        out property <bool> page-focused: page-focus-scope.has-focus;
+        out property <length> new-tab-center-x: new-tab-button.x + new-tab-button.width / 2;
+        out property <length> new-tab-center-y: new-tab-button.y + new-tab-button.height / 2;
+        callback new-tab();
+        callback close-tab();
+        callback select-tab(int);
+        callback cycle-tab(int);
+        callback numbered-tab(string);
+        callback open-profile(string);
+        public function focus-address() {
+            address-field.focus();
+            address-field.select-all();
+        }
+        in-out property <string> address;
+        in-out property <string> navigation-error;
+        in property <bool> can-go-back;
+        in property <bool> can-go-forward;
+        callback navigate(string);
+        callback go-back();
+        callback go-forward();
+        callback reload();
+        callback page-move(float, float);
+        callback page-button(float, float, bool);
+        callback page-leave();
+        callback page-wheel(float, float, float, float);
+        callback page-focus(bool);
+        callback page-key(KeyEvent, bool);
+
+        init => { root.update-widget-theme(); address-field.focus(); }
+        changed active-tab => {
+            let item-x = root.active-tab * 144px;
+            let scroll-x = -strip.viewport-x;
+            if item-x < scroll-x {
+                strip.viewport-x = -item-x;
+            } else if item-x + 140px > scroll-x + strip.visible-width {
+                strip.viewport-x = min(0px, strip.visible-width - item-x - 140px);
+            }
+        }
+
+        FocusScope {
+            focus-on-click: false;
+            focus-on-tab-navigation: false;
+            function navigation-shortcut(event: KeyEvent, trigger: bool) -> EventResult {
+                if event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta
+                    && (event.text == Key.Tab || event.text == Key.Backtab) {
+                    if trigger {
+                        root.cycle-tab(event.modifiers.shift || event.text == Key.Backtab ? -1 : 1);
+                    }
+                    return accept;
+                }
+                if event.modifiers.control && event.modifiers.shift && !event.modifiers.alt
+                    && !event.modifiers.meta && (event.text == "n" || event.text == "N") {
+                    if trigger { root.open-private(); }
+                    return accept;
+                }
+                if event.modifiers.shift || event.modifiers.meta {
+                    return reject;
+                }
+                if event.modifiers.control && !event.modifiers.alt {
+                    if event.text == "1" || event.text == "2" || event.text == "3"
+                        || event.text == "4" || event.text == "5" || event.text == "6"
+                        || event.text == "7" || event.text == "8" || event.text == "9" {
+                        if trigger { root.numbered-tab(event.text); }
+                        return accept;
+                    }
+                    if event.text == "l" {
+                        if trigger {
+                            root.focus-address();
+                        }
+                        return accept;
+                    }
+                    if event.text == "t" {
+                        if trigger { root.new-tab(); }
+                        return accept;
+                    }
+                    if event.text == "w" {
+                        if trigger { root.close-tab(); }
+                        return accept;
+                    }
+                    if event.text == "r" {
+                        if trigger { root.reload(); }
+                        return accept;
+                    }
+                }
+                if event.modifiers.alt && !event.modifiers.control {
+                    if event.text == Key.LeftArrow {
+                        if trigger { root.go-back(); }
+                        return accept;
+                    }
+                    if event.text == Key.RightArrow {
+                        if trigger { root.go-forward(); }
+                        return accept;
+                    }
+                }
+                if !event.modifiers.control && !event.modifiers.alt && event.text == Key.F5 {
+                    if trigger { root.reload(); }
+                    return accept;
+                }
+                reject
+            }
+            capture-key-pressed(event) => { self.navigation-shortcut(event, !event.repeat) }
+            capture-key-released(event) => { self.navigation-shortcut(event, false) }
+
+            VerticalLayout {
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 5px;
+                    Text {
+                        text: "ROUTE";
+                        color: root.ink;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    strip := ScrollView {
+                        height: 42px;
+                        vertical-stretch: 0;
+                        vertical-scrollbar-policy: always-off;
+                        viewport-width: max(self.visible-width, root.tab-labels.length * 144px);
+                        viewport-height: self.visible-height;
+                        for label[index] in root.tab-labels: ChromeButton {
+                            x: index * 144px;
+                            y: 6px;
+                            width: 140px;
+                            label: label;
+                            ink: index == root.active-tab ? root.ink : root.quiet;
+                            fill: root.selected;
+                            selected: index == root.active-tab;
+                            clicked => { root.select-tab(index); }
+                        }
+                    }
+                    new-tab-button := ChromeButton {
+                        label: "+";
+                        accessible-label: "New tab";
+                        ink: root.ink;
+                        fill: root.selected;
+                        clicked => { root.new-tab(); }
+                    }
+                    ChromeButton {
+                        label: "×";
+                        accessible-label: "Close tab";
+                        ink: root.ink;
+                        fill: root.selected;
+                        clicked => { root.close-tab(); }
+                    }
+                    ComboBox {
+                        width: 103px;
+                        model: ["System", "Light", "Dark"];
+                        current-index: root.appearance;
+                        selected(_) => { root.choose-appearance(self.current-index); }
+                    }
+                }
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    padding-bottom: 7px;
+                    spacing: 4px;
+                    ChromeButton {
+                        label: "←";
+                        accessible-label: "Back";
+                        ink: root.ink;
+                        fill: root.selected;
+                        enabled: root.can-go-back;
+                        clicked => { root.go-back(); }
+                    }
+                    ChromeButton {
+                        label: "→";
+                        accessible-label: "Forward";
+                        ink: root.ink;
+                        fill: root.selected;
+                        enabled: root.can-go-forward;
+                        clicked => { root.go-forward(); }
+                    }
+                    ChromeButton {
+                        label: "↻";
+                        accessible-label: "Reload";
+                        ink: root.ink;
+                        fill: root.selected;
+                        clicked => { root.reload(); }
+                    }
+                    ChromeButton {
+                        label: "Privacy";
+                        ink: root.ink;
+                        fill: root.selected;
+                        selected: root.privacy-open;
+                        clicked => {
+                            root.privacy-open = !root.privacy-open;
+                            if root.privacy-open { root.inspector-open = false; root.downloads-open = false; }
+                        }
+                    }
+                    Rectangle {
+                        height: 32px;
+                        horizontal-stretch: 1;
+                        border-radius: 6px;
+                        background: root.field;
+                        border-width: address-field.has-focus ? 1px : 0px;
+                        border-color: root.quiet;
+                        Text {
+                            x: 9px;
+                            height: parent.height;
+                            text: "example.com";
+                            visible: root.address == "";
+                            color: root.quiet;
+                            vertical-alignment: center;
+                        }
+                        address-field := TextInput {
+                            x: 9px;
+                            width: parent.width - 18px;
+                            height: parent.height;
+                            text <=> root.address;
+                            color: root.ink;
+                            selection-background-color: root.ink;
+                            selection-foreground-color: root.field;
+                            vertical-alignment: center;
+                            single-line: true;
+                            accessible-label: "Address";
+                            accepted => { root.navigate(self.text); }
+                        }
+                    }
+                    ChromeButton {
+                        label: "Go";
+                        ink: root.ink;
+                        fill: root.selected;
+                        clicked => { root.navigate(root.address); }
+                    }
+                    ChromeButton {
+                        label: "Downloads";
+                        ink: root.ink;
+                        fill: root.selected;
+                        selected: root.downloads-open;
+                        clicked => {
+                            root.downloads-open = !root.downloads-open;
+                            if root.downloads-open { root.privacy-open = false; root.inspector-open = false; }
+                        }
+                    }
+                }
+                if root.navigation-error != "": Text {
+                    text: root.navigation-error;
+                }
+                if root.downloads-open: VerticalLayout {
+                    height: 148px;
+                    padding: 8px;
+                    spacing: 4px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit {
+                            text <=> root.download-address;
+                            horizontal-stretch: 1;
+                            placeholder-text: "File URL";
+                            enabled: root.persistent-profile;
+                            accepted => { root.start-download(self.text); }
+                        }
+                        Button {
+                            text: "Download";
+                            enabled: root.persistent-profile;
+                            clicked => { root.start-download(root.download-address); }
+                        }
+                        Button {
+                            text: "Cancel all";
+                            enabled: root.persistent-profile;
+                            clicked => { root.cancel-downloads(); }
+                        }
+                    }
+                    Text {
+                        text: root.download-message;
+                        overflow: elide;
+                    }
+                    ScrollView {
+                        horizontal-scrollbar-policy: always-off;
+                        viewport-height: root.download-rows.length * 22px;
+                        for row[index] in root.download-rows: Text {
+                            y: index * 22px;
+                            width: parent.width;
+                            height: 22px;
+                            text: row;
+                            overflow: elide;
+                        }
+                    }
+                }
+                if root.privacy-open: VerticalLayout {
+                    padding: 8px;
+                    spacing: 6px;
+                    Text {
+                        text: "Privacy Center · " + root.current-profile;
+                        font-weight: 600;
+                    }
+                    CheckBox {
+                        text: "Restore tabs on next launch";
+                        enabled: root.persistent-profile;
+                        checked: root.restore-tabs;
+                        toggled => { root.set-restore-tabs(self.checked); }
+                    }
+                    CheckBox {
+                        text: "Clear cookies when this profile closes";
+                        enabled: root.persistent-profile;
+                        checked: root.clear-cookies-on-exit;
+                        toggled => { root.set-clear-cookies-on-exit(self.checked); }
+                    }
+                    CheckBox {
+                        text: "Block ads and trackers";
+                        checked <=> root.block-ads;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        profile-name := LineEdit {
+                            placeholder-text: "Profile name";
+                            horizontal-stretch: 1;
+                            accepted => { root.open-profile(self.text); }
+                        }
+                        Button {
+                            text: "Open profile";
+                            clicked => { root.open-profile(profile-name.text); }
+                        }
+                        Button {
+                            text: "Private window";
+                            clicked => { root.open-private(); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Button {
+                            text: "Clear cookies";
+                            enabled: !root.clearing-cookies;
+                            clicked => { root.clear-cookies(); }
+                        }
+                        Button {
+                            text: "Clear HTTP cache";
+                            clicked => { root.clear-http-cache(); }
+                        }
+                    }
+                    Button {
+                        text: "Clear cookies for this site";
+                        clicked => { root.clear-site-cookies(); }
+                    }
+                    if root.contact-autofill-available: Button {
+                        text: "Contact autofill";
+                        clicked => { root.contact-settings-open = !root.contact-settings-open; }
+                    }
+                    if root.contact-autofill-available && root.contact-settings-open: VerticalLayout {
+                        spacing: 5px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            LineEdit { text <=> root.contact-name; placeholder-text: "Full name"; }
+                            LineEdit { text <=> root.contact-email; placeholder-text: "Email address"; }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Button {
+                                text: "Save contact";
+                                clicked => { root.save-contact(root.contact-name, root.contact-email); }
+                            }
+                            Button {
+                                text: "Fill focused form";
+                                clicked => { root.fill-contact(); }
+                            }
+                            Button {
+                                text: "Delete";
+                                clicked => { root.clear-contact(); }
+                            }
+                        }
+                        if root.contact-message != "": Text {
+                            text: root.contact-message;
+                            overflow: elide;
+                        }
+                    }
+                    Text {
+                        text: root.privacy-message != "" ? root.privacy-message : "Clearing cookies may sign you out.";
+                        overflow: elide;
+                    }
+                }
+                if root.inspector-open: VerticalLayout {
+                    height: 140px;
+                    padding: 8px;
+                    spacing: 4px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "Network Inspector";
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        Button {
+                            text: "Clear";
+                            enabled: root.request-rows.length > 0;
+                            clicked => { root.clear-inspector(); }
+                        }
+                    }
+                    if root.request-rows.length == 0: Text {
+                        text: "Requests appear as this tab loads.";
+                        vertical-stretch: 1;
+                    }
+                    if root.request-rows.length > 0: ScrollView {
+                        horizontal-scrollbar-policy: always-off;
+                        viewport-height: root.request-rows.length * 22px;
+                        for request[index] in root.request-rows: Text {
+                            y: index * 22px;
+                            width: parent.width;
+                            height: 22px;
+                            text: request;
+                            overflow: elide;
+                        }
+                    }
+                }
+                page-area := Rectangle {
+                    vertical-stretch: 1;
+                    clip: true;
+                    Rectangle {
+                        width: parent.width;
+                        height: 2px;
+                        background: root.quiet;
+                        visible: root.loading;
+                        z: 1;
+                    }
+                    page-focus-scope := FocusScope {
+                        focus-on-click: false;
+                        focus-on-tab-navigation: false;
+                        changed has-focus => { root.page-focus(self.has-focus); }
+                        key-pressed(event) => {
+                            root.page-key(event, true);
+                            accept
+                        }
+                        key-released(event) => {
+                            root.page-key(event, false);
+                            accept
+                        }
+                        TouchArea {
+                            width: parent.width;
+                            height: parent.height;
+                            enabled: self.width > 0px && self.height > 0px;
+                            property <bool> left-down;
+                            property <float> page-x: self.mouse-x / max(self.width, 1px);
+                            property <float> page-y: self.mouse-y / max(self.height, 1px);
+
+                            changed has-hover => {
+                                if !self.has-hover { root.page-leave(); }
+                            }
+                            pointer-event(event) => {
+                                if event.kind == PointerEventKind.move {
+                                    root.page-move(self.page-x, self.page-y);
+                                }
+                                if event.button == PointerEventButton.left {
+                                    if event.kind == PointerEventKind.down {
+                                        page-focus-scope.focus();
+                                        self.left-down = true;
+                                        root.page-button(self.page-x, self.page-y, true);
+                                    }
+                                    if event.kind == PointerEventKind.up && self.left-down {
+                                        self.left-down = false;
+                                        root.page-button(self.page-x, self.page-y, false);
+                                    }
+                                }
+                                if event.kind == PointerEventKind.cancel && self.left-down {
+                                    self.left-down = false;
+                                    root.page-button(-1, -1, false);
+                                }
+                            }
+                            scroll-event(event) => {
+                                root.page-wheel(self.page-x, self.page-y,
+                                    event.delta-x / max(self.width, 1px), event.delta-y / max(self.height, 1px));
+                                accept
+                            }
+                            Image {
+                                width: parent.width;
+                                height: parent.height;
+                                source: root.frame;
+                                image-fit: fill;
+                            }
+                        }
+                    }
+                    if root.new-tab-page: Rectangle {
+                        width: parent.width;
+                        height: parent.height;
+                        background: root.dark ? #181818 : #f7f7f5;
+                        VerticalLayout {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            alignment: center;
+                            spacing: 15px;
+                            Text {
+                                text: "ROUTE";
+                                color: root.ink;
+                                font-size: 41px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                            }
+                            ChromeButton {
+                                label: "Enter a web address";
+                                ink: root.ink;
+                                fill: root.selected;
+                                selected: true;
+                                clicked => { root.focus-address(); }
+                            }
+                        }
+                    }
+                }
+                Rectangle { height: 1px; background: root.line; }
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 8px;
+                    height: 31px;
+                    Text {
+                        text: (root.private-window ? "Private" : root.current-profile) + " · " + root.connection-mode;
+                        color: root.quiet;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    ChromeButton {
+                        label: "Network Inspector";
+                        ink: root.ink;
+                        fill: root.selected;
+                        selected: root.inspector-open;
+                        clicked => {
+                            root.inspector-open = !root.inspector-open;
+                            if root.inspector-open { root.privacy-open = false; root.downloads-open = false; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ServoWake {
+    window: slint::Weak<Preview>,
+    queued: Arc<AtomicBool>,
+}
+
+impl EventLoopWaker for ServoWake {
+    fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+        Box::new(self.clone())
+    }
+
+    fn wake(&self) {
+        if self.queued.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let queued = self.queued.clone();
+        if self
+            .window
+            .upgrade_in_event_loop(move |window| {
+                queued.store(false, Ordering::Release);
+                window.invoke_pump();
+            })
+            .is_err()
+        {
+            self.queued.store(false, Ordering::Release);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Tabs {
+    views: Vec<WebView>,
+    active: usize,
+}
+
+impl Tabs {
+    fn active(&self) -> Option<WebView> {
+        self.views.get(self.active).cloned()
+    }
+}
+
+type SharedTabs = Rc<RefCell<Tabs>>;
+
+fn update_tab_strip(preview: &Preview, tabs: &Tabs) {
+    let labels: Vec<SharedString> = tabs
+        .views
+        .iter()
+        .map(|view| {
+            let url = view.url();
+            url.as_ref().and_then(url::Url::host_str).map_or_else(
+                || "New tab".into(),
+                |host| host.chars().take(17).collect::<String>().into(),
+            )
+        })
+        .collect();
+    if !preview.get_tab_labels().iter().eq(labels.iter().cloned()) {
+        preview.set_tab_labels(ModelRc::new(VecModel::from(labels)));
+    }
+    preview.set_active_tab(tabs.active as i32);
+}
+
+fn is_loading(status: LoadStatus) -> bool {
+    matches!(status, LoadStatus::Started | LoadStatus::HeadParsed)
+}
+
+fn update_address(preview: &Preview, url: Option<&url::Url>) {
+    preview.set_new_tab_page(url.is_none_or(|url| url.as_str() == START_PAGE));
+    let address = url
+        .filter(|url| web_address(url.as_str()).is_some())
+        .map_or("", url::Url::as_str);
+    preview.set_address(address.into());
+    preview.set_navigation_error("".into());
+}
+
+fn build_tab(
+    servo: &servo::Servo,
+    ready: Rc<FrameReady>,
+    url: Option<url::Url>,
+) -> Result<WebView, Box<dyn std::error::Error>> {
+    let context = Rc::new(
+        SoftwareRenderingContext::new(PhysicalSize::new(1, 1))
+            .map_err(|error| io::Error::other(format!("{error:?}")))?,
+    );
+    let view = WebViewBuilder::new(servo, context)
+        .url(url.unwrap_or(url::Url::parse(START_PAGE)?))
+        .delegate(ready)
+        .build();
+    Ok(view)
+}
+
+fn show_active(
+    preview: &Preview,
+    tabs: &SharedTabs,
+    ready: &FrameReady,
+    previous: Option<WebView>,
+) {
+    let Some(next) = tabs.borrow().active() else {
+        return;
+    };
+    ready.active.set(Some(next.id()));
+    if let Some(previous) = previous.filter(|view| view.id() != next.id()) {
+        previous.set_focused(false);
+        previous.hide();
+    }
+    preview.set_frame(Image::default());
+    next.show();
+    next.set_focused(preview.get_page_focused());
+    update_address(preview, next.url().as_ref());
+    preview.set_loading(is_loading(next.load_status()));
+    preview.set_can_go_back(next.can_go_back());
+    preview.set_can_go_forward(next.can_go_forward());
+    update_tab_strip(preview, &tabs.borrow());
+    ready.dirty.set(true);
+    preview.invoke_request_pump();
+    ready.refresh_inspector(preview);
+    ready.update_ime(preview);
+}
+
+struct FrameReady {
+    active: Cell<Option<WebViewId>>,
+    tabs: Weak<RefCell<Tabs>>,
+    journal: RefCell<network_journal::NetworkJournal>,
+    journal_dirty: Cell<bool>,
+    adblock: adblocker::AdBlocker,
+    ime_controls: RefCell<HashMap<WebViewId, (EmbedderControlId, DeviceIntRect)>>,
+    tabs_smoke: bool,
+    dirty: Cell<bool>,
+    navigation_smoke: bool,
+    smoke_reload: Cell<u8>,
+    smoke_saw_loading: Cell<bool>,
+    pointer_smoke: bool,
+    keyboard_smoke: bool,
+    resize_smoke: bool,
+    preview: slint::Weak<Preview>,
+}
+
+impl FrameReady {
+    fn update_ime(&self, preview: &Preview) {
+        if !preview.get_page_focused() {
+            return;
+        }
+        let target = self
+            .active
+            .get()
+            .and_then(|tab| self.ime_controls.borrow().get(&tab).map(|(_, rect)| *rect));
+        preview.window().with_winit_window(|window| {
+            window.set_ime_allowed(target.is_some());
+            if let Some(rect) = target {
+                let scale = self
+                    .tabs
+                    .upgrade()
+                    .and_then(|tabs| tabs.borrow().active())
+                    .map_or(1., |view| view.hidpi_scale_factor().0)
+                    .max(0.01);
+                window.set_ime_cursor_area(
+                    winit::dpi::LogicalPosition::new(
+                        preview.get_page_left() + rect.min.x as f32 / scale,
+                        preview.get_page_top() + rect.min.y as f32 / scale,
+                    ),
+                    winit::dpi::LogicalSize::new(
+                        rect.width() as f32 / scale,
+                        rect.height() as f32 / scale,
+                    ),
+                );
+            }
+        });
+    }
+    fn refresh_inspector(&self, preview: &Preview) {
+        self.journal_dirty.set(false);
+        if !preview.get_inspector_open() {
+            return;
+        }
+        let journal = self.journal.borrow();
+        let entries: Vec<SharedString> = self
+            .active
+            .get()
+            .into_iter()
+            .flat_map(|tab| journal.entries(tab))
+            .map(SharedString::from)
+            .collect();
+        preview.set_request_rows(ModelRc::new(VecModel::from(entries)));
+    }
+}
+
+impl WebViewDelegate for FrameReady {
+    fn show_embedder_control(&self, view: WebView, control: EmbedderControl) {
+        if let EmbedderControl::InputMethod(control) = control {
+            self.ime_controls
+                .borrow_mut()
+                .insert(view.id(), (control.id(), control.position()));
+            if let Some(preview) = self.preview.upgrade() {
+                self.update_ime(&preview);
+            }
+        }
+    }
+
+    fn hide_embedder_control(&self, view: WebView, id: EmbedderControlId) {
+        let removed = {
+            let mut controls = self.ime_controls.borrow_mut();
+            if controls
+                .get(&view.id())
+                .is_some_and(|(current, _)| *current == id)
+            {
+                controls.remove(&view.id());
+                true
+            } else {
+                false
+            }
+        };
+        if removed {
+            if let Some(preview) = self.preview.upgrade() {
+                self.update_ime(&preview);
+            }
+        }
+    }
+    fn notify_url_changed(&self, view: WebView, url: url::Url) {
+        if let (Some(preview), Some(tabs)) = (self.preview.upgrade(), self.tabs.upgrade()) {
+            if self.active.get() == Some(view.id()) {
+                update_address(&preview, Some(&url));
+            }
+            update_tab_strip(&preview, &tabs.borrow());
+        }
+    }
+
+    fn notify_history_changed(&self, webview: WebView, _: Vec<url::Url>, _: usize) {
+        if self.active.get() != Some(webview.id()) {
+            return;
+        }
+        if let Some(preview) = self.preview.upgrade() {
+            preview.set_can_go_back(webview.can_go_back());
+            preview.set_can_go_forward(webview.can_go_forward());
+        }
+    }
+
+    fn notify_load_status_changed(&self, view: WebView, status: LoadStatus) {
+        if self.active.get() != Some(view.id()) {
+            return;
+        }
+        let loading = is_loading(status);
+        if let Some(preview) = self.preview.upgrade() {
+            preview.set_loading(loading);
+        }
+        if self.navigation_smoke {
+            if loading {
+                self.smoke_saw_loading.set(true);
+            }
+            self.dirty.set(true);
+        }
+    }
+
+    fn load_web_resource(&self, view: WebView, load: servo::WebResourceLoad) {
+        let request = load.request();
+        let blocked = self
+            .preview
+            .upgrade()
+            .is_some_and(|preview| preview.get_block_ads())
+            && self.adblock.blocks(
+                request,
+                request
+                    .referrer_url
+                    .as_ref()
+                    .map(servo::ServoUrl::as_url)
+                    .or(view.url().as_ref()),
+            );
+        if self.active.get() == Some(view.id())
+            && self
+                .preview
+                .upgrade()
+                .is_some_and(|preview| preview.get_inspector_open())
+        {
+            self.journal.borrow_mut().record(
+                view.id(),
+                request.method.as_str(),
+                request.url.as_url(),
+                request.is_for_main_frame,
+                request.is_redirect,
+                blocked,
+            );
+            self.journal_dirty.set(true);
+        }
+        if blocked {
+            let response = embedder_traits::WebResourceResponse::new(request.url.as_url().clone());
+            load.intercept(response).cancel();
+            return;
+        }
+        if self.navigation_smoke
+            && request.is_for_main_frame
+            && (request.url.as_str() == SMOKE_ADDRESS
+                || self.tabs_smoke && request.url.as_str() == SECOND_TAB_ADDRESS)
+        {
+            let url = url::Url::parse(request.url.as_str()).expect("constant test URL");
+            let second_tab = url.as_str() == SECOND_TAB_ADDRESS;
+            let mut headers = http::HeaderMap::new();
+            headers.insert(
+                http::header::CONTENT_TYPE,
+                http::HeaderValue::from_static("text/html"),
+            );
+            let response = embedder_traits::WebResourceResponse::new(url).headers(headers);
+            let mut intercepted = load.intercept(response);
+            if self.resize_smoke {
+                intercepted.send_body_data(RESIZE_PAGE.as_bytes().to_vec());
+                intercepted.finish();
+                return;
+            }
+            if self.keyboard_smoke {
+                intercepted.send_body_data(KEYBOARD_PAGE.as_bytes().to_vec());
+                intercepted.finish();
+                return;
+            }
+            if self.pointer_smoke {
+                intercepted.send_body_data(POINTER_PAGE.as_bytes().to_vec());
+                intercepted.finish();
+                return;
+            }
+            let color = match (second_tab, self.smoke_reload.get()) {
+                (true, _) | (false, 1) => "orange",
+                (false, 2) => "purple",
+                _ => "green",
+            };
+            let html =
+                format!("<!doctype html><body style='background:{color}'>Navigation test</body>");
+            intercepted.send_body_data(html.into_bytes());
+            intercepted.finish();
+        }
+    }
+    fn notify_new_frame_ready(&self, view: WebView) {
+        if self.active.get() == Some(view.id()) {
+            self.dirty.set(true);
+        }
+    }
+}
+
+#[derive(Debug)]
+enum SmokeStep {
+    Start,
+    Destination,
+    Back,
+    Forward,
+    Reload,
+    FunctionReload,
+    Network,
+    ClearCookies,
+    Download,
+    NewTab,
+    SecondTab,
+    FirstTab,
+    CloseTab,
+    RemainingTab,
+    Click,
+    Scroll,
+    Type,
+    Backspace,
+    Composition,
+    Wide,
+    WideClick,
+    Narrow,
+    Complete,
+}
+
+const MAX_SURFACE_EDGE: f32 = 4096.0;
+const MAX_SURFACE_PIXELS: f32 = 4_194_304.0;
+const RESIZE_PAGE: &str = r#"<!doctype html>
+<style>
+html { background: green }
+@media (min-width: 800px) {
+    html { background: orange }
+    html.clicked { background: purple }
+}
+button { position: fixed; right: 24px; bottom: 24px; width: 80px; height: 40px }
+</style>
+<button onclick="document.documentElement.classList.add('clicked')">Resize test</button>"#;
+
+fn viewport(width: f32, height: f32, dpi: f32) -> Option<(PhysicalSize<u32>, f32)> {
+    if width <= 0. || height <= 0. {
+        return None;
+    }
+    // Bound the CPU readback and the copy into Slint on large or high-DPI windows.
+    let scale = dpi
+        .min(MAX_SURFACE_EDGE / width.max(height))
+        .min((MAX_SURFACE_PIXELS / (width * height)).sqrt());
+    let physical = |dimension: f32| (dimension * scale).round().max(1.) as u32;
+    Some((PhysicalSize::new(physical(width), physical(height)), scale))
+}
+const KEYBOARD_PAGE: &str = r#"<!doctype html>
+<style>
+body { margin: 0 }
+input { box-sizing: border-box; width: 100%; height: 100vh; background: green; border: 0 }
+</style>
+<input oninput="this.style.background = this.value === 'a\u044f' ? 'purple' : this.value === 'a' ? 'orange' : this.value === 'a\u65e5' ? 'teal' : 'green'">"#;
+
+fn servo_key(text: &str) -> Option<Key> {
+    use slint::platform::Key as SlintKey;
+    let key = [
+        (SlintKey::Backspace, NamedKey::Backspace),
+        (SlintKey::Delete, NamedKey::Delete),
+        (SlintKey::Return, NamedKey::Enter),
+        (SlintKey::Tab, NamedKey::Tab),
+        (SlintKey::Backtab, NamedKey::Tab),
+        (SlintKey::Escape, NamedKey::Escape),
+        (SlintKey::LeftArrow, NamedKey::ArrowLeft),
+        (SlintKey::RightArrow, NamedKey::ArrowRight),
+        (SlintKey::UpArrow, NamedKey::ArrowUp),
+        (SlintKey::DownArrow, NamedKey::ArrowDown),
+        (SlintKey::Home, NamedKey::Home),
+        (SlintKey::End, NamedKey::End),
+        (SlintKey::PageUp, NamedKey::PageUp),
+        (SlintKey::PageDown, NamedKey::PageDown),
+        (SlintKey::Control, NamedKey::Control),
+        (SlintKey::ControlR, NamedKey::Control),
+        (SlintKey::Shift, NamedKey::Shift),
+        (SlintKey::ShiftR, NamedKey::Shift),
+        (SlintKey::Alt, NamedKey::Alt),
+        (SlintKey::AltGr, NamedKey::AltGraph),
+        (SlintKey::Meta, NamedKey::Meta),
+        (SlintKey::MetaR, NamedKey::Meta),
+    ]
+    .into_iter()
+    .find_map(|(slint_key, servo_key)| {
+        let mut chars = text.chars();
+        (chars.next() == Some(char::from(slint_key)) && chars.next().is_none())
+            .then_some(Key::Named(servo_key))
+    });
+    key.or_else(|| {
+        (!text.is_empty()
+            && text
+                .chars()
+                .all(|c| !c.is_control() && !('\u{e000}'..='\u{f8ff}').contains(&c)))
+        .then(|| Key::Character(text.into()))
+    })
+}
+
+fn connect_contact_autofill(preview: &Preview, tabs: &SharedTabs, profile: &std::path::Path) {
+    preview.set_contact_autofill_available(true);
+    let save_path = profile.to_owned();
+    let save_window = preview.as_weak();
+    preview.on_save_contact(move |name, email| {
+        let Some(window) = save_window.upgrade() else {
+            return;
+        };
+        let contact = autofill::Contact {
+            name: name.trim().into(),
+            email: email.trim().into(),
+        };
+        match contact.save(&save_path) {
+            Ok(()) => {
+                window.set_contact_name("".into());
+                window.set_contact_email("".into());
+                window.set_contact_message("Contact saved in Route Vault.".into());
+            }
+            Err(error) => window.set_contact_message(error.to_string().into()),
+        }
+    });
+    let clear_path = profile.to_owned();
+    let clear_window = preview.as_weak();
+    preview.on_clear_contact(move || {
+        if let Some(window) = clear_window.upgrade() {
+            let message = match autofill::Contact::clear(&clear_path) {
+                Ok(()) => "Saved contact deleted.".into(),
+                Err(error) => error.to_string(),
+            };
+            window.set_contact_name("".into());
+            window.set_contact_email("".into());
+            window.set_contact_message(message.into());
+        }
+    });
+    let fill_path = profile.to_owned();
+    let fill_tabs = tabs.clone();
+    let fill_window = preview.as_weak();
+    preview.on_fill_contact(move || {
+        let Some(window) = fill_window.upgrade() else {
+            return;
+        };
+        let Some(view) = fill_tabs.borrow().active() else {
+            return;
+        };
+        let Some(url) = view.url().filter(|url| url.scheme() == "https") else {
+            window.set_contact_message("Open an HTTPS page first.".into());
+            return;
+        };
+        let contact = match autofill::Contact::load(&fill_path) {
+            Ok(contact) => contact,
+            Err(error) => {
+                window.set_contact_message(if error.kind() == io::ErrorKind::NotFound {
+                    "Save contact information first.".into()
+                } else {
+                    error.to_string().into()
+                });
+                return;
+            }
+        };
+        let reply = window.as_weak();
+        view.evaluate_javascript(
+            contact.script(&url.origin().ascii_serialization()),
+            move |result| {
+                if let Some(window) = reply.upgrade() {
+                    let message = if matches!(result, Ok(embedder_traits::JSValue::Boolean(true))) {
+                        "Contact filled. Review the page before submitting."
+                    } else {
+                        "Focus an empty contact field in an HTTPS form on this site."
+                    };
+                    window.set_contact_message(message.into());
+                }
+            },
+        );
+    });
+}
+
+fn connect_page_keyboard(preview: &Preview, tabs: &SharedTabs, ready: &Rc<FrameReady>) {
+    let ime_ready = ready.clone();
+    let ime_window = preview.as_weak();
+    let ime_tabs = tabs.clone();
+    let mut last_ime_view = None;
+    let mut composition = ime::Composition::default();
+    preview.window().on_winit_window_event(move |_, event| {
+        if matches!(event, winit::event::WindowEvent::ScaleFactorChanged { .. }) {
+            if let Some(window) = ime_window.upgrade() {
+                window.invoke_request_pump();
+            }
+        }
+        if let winit::event::WindowEvent::ThemeChanged(theme) = event {
+            if let Some(window) = ime_window.upgrade() {
+                window.set_system_dark(*theme == winit::window::Theme::Dark);
+            }
+        }
+        let winit::event::WindowEvent::Ime(event) = event else {
+            return WinitEventResult::Propagate;
+        };
+        let Some(window) = ime_window.upgrade() else {
+            return WinitEventResult::Propagate;
+        };
+        let view = ime_tabs.borrow().active();
+        let Some(view) = view.filter(|view| {
+            window.get_page_focused() && ime_ready.ime_controls.borrow().contains_key(&view.id())
+        }) else {
+            last_ime_view = None;
+            return WinitEventResult::Propagate;
+        };
+        if last_ime_view != Some(view.id()) {
+            composition = ime::Composition::default();
+            last_ime_view = Some(view.id());
+        }
+        composition.send(&view, event);
+        WinitEventResult::PreventDefault
+    });
+    let focus_ready = ready.clone();
+    let focus_window = preview.as_weak();
+    let focus_tabs = tabs.clone();
+    preview.on_page_focus(move |focused| {
+        if let Some(view) = focus_tabs.borrow().active() {
+            view.set_focused(focused);
+            if let Some(window) = focus_window.upgrade() {
+                focus_ready.update_ime(&window);
+            }
+        }
+    });
+    let keyboard_tabs = tabs.clone();
+    preview.on_page_key(move |event, pressed| {
+        let Some(keyboard_view) = keyboard_tabs.borrow().active() else {
+            return;
+        };
+        let Some(key) = servo_key(event.text.as_str()) else {
+            return;
+        };
+        let mut modifiers = Modifiers::empty();
+        modifiers.set(Modifiers::CONTROL, event.modifiers.control);
+        modifiers.set(Modifiers::SHIFT, event.modifiers.shift);
+        modifiers.set(Modifiers::ALT, event.modifiers.alt);
+        modifiers.set(Modifiers::META, event.modifiers.meta);
+        let state = if pressed {
+            KeyState::Down
+        } else {
+            KeyState::Up
+        };
+        keyboard_view.notify_input_event(InputEvent::Keyboard(KeyboardEvent::new_without_event(
+            state,
+            key,
+            Code::Unidentified,
+            Location::Standard,
+            modifiers,
+            event.repeat,
+            false,
+        )));
+    });
+}
+
+fn smoke_click(preview: &Preview, position: slint::LogicalPosition) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    preview
+        .window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    preview
+        .window()
+        .dispatch_event(WindowEvent::PointerPressed {
+            position,
+            button: PointerEventButton::Left,
+        });
+    preview
+        .window()
+        .dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: PointerEventButton::Left,
+        });
+}
+
+fn smoke_key(preview: &Preview, text: slint::SharedString) {
+    use slint::platform::WindowEvent;
+    preview
+        .window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    preview
+        .window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
+}
+
+fn smoke_chord(preview: &Preview, modifier: slint::platform::Key, text: slint::SharedString) {
+    use slint::platform::WindowEvent;
+    let modifier: slint::SharedString = modifier.into();
+    preview.window().dispatch_event(WindowEvent::KeyPressed {
+        text: modifier.clone(),
+    });
+    smoke_key(preview, text);
+    preview
+        .window()
+        .dispatch_event(WindowEvent::KeyReleased { text: modifier });
+}
+
+const POINTER_PAGE: &str = r#"<!doctype html>
+<style>
+body { margin: 0 }
+button { display: block; width: 100%; height: 100vh; background: green; border: 0 }
+section { height: 200vh; background: orange }
+</style>
+<button onclick="this.style.background = 'purple'">Pointer test</button><section></section>"#;
+
+fn page_point(size: PhysicalSize<u32>, x: f32, y: f32) -> DevicePoint {
+    DevicePoint::new(x * size.width as f32, y * size.height as f32)
+}
+
+fn connect_page_pointer(preview: &Preview, tabs: &SharedTabs) {
+    let move_tabs = tabs.clone();
+    preview.on_page_move(move |x, y| {
+        let Some(move_view) = move_tabs.borrow().active() else {
+            return;
+        };
+        move_view.notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(
+            page_point(move_view.rendering_context().size(), x, y).into(),
+        )));
+    });
+    let button_tabs = tabs.clone();
+    preview.on_page_button(move |x, y, down| {
+        let Some(button_view) = button_tabs.borrow().active() else {
+            return;
+        };
+        let action = if down {
+            MouseButtonAction::Down
+        } else {
+            MouseButtonAction::Up
+        };
+        button_view.notify_input_event(InputEvent::MouseButton(MouseButtonEvent::new(
+            action,
+            MouseButton::Primary,
+            page_point(button_view.rendering_context().size(), x, y).into(),
+        )));
+    });
+    let leave_tabs = tabs.clone();
+    preview.on_page_leave(move || {
+        let Some(leave_view) = leave_tabs.borrow().active() else {
+            return;
+        };
+        leave_view.notify_input_event(InputEvent::MouseLeftViewport(MouseLeftViewportEvent {
+            focus_moving_to_another_iframe: false,
+        }));
+    });
+    let wheel_tabs = tabs.clone();
+    preview.on_page_wheel(move |x, y, dx, dy| {
+        let Some(wheel_view) = wheel_tabs.borrow().active() else {
+            return;
+        };
+        let size = wheel_view.rendering_context().size();
+        wheel_view.notify_input_event(InputEvent::Wheel(WheelEvent::new(
+            WheelDelta {
+                x: f64::from(dx) * f64::from(size.width),
+                y: f64::from(dy) * f64::from(size.height),
+                z: 0.0,
+                mode: WheelMode::DeltaPixel,
+            },
+            page_point(size, x, y).into(),
+        )));
+    });
+}
+
+const SECOND_TAB_ADDRESS: &str = "https://other.invalid/smoke";
+const SMOKE_ADDRESS: &str = "https://route.invalid/smoke";
+const START_PAGE: &str = "data:text/html,<body%20style='background:navy;color:white'><h1>Servo%20rendered%20this%20page</h1></body>";
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("ROUTE Browser: {error}");
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let directory = std::path::PathBuf::from(local).join("ROUTE Browser");
+            let _ = std::fs::create_dir_all(&directory);
+            let _ = std::fs::write(directory.join("last-error.txt"), error.to_string());
+        }
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let startup = Instant::now();
+    let mut args = std::env::args().skip(1);
+    let argument = args.next();
+    let mut opts = servo::Opts::default();
+    let mut prefs = servo::Preferences::default();
+    let mut network_smoke = None;
+    let profile_name = match argument.as_deref() {
+        None => Some("default".into()),
+        Some("--profile") => Some(
+            args.next()
+                .ok_or_else(|| io::Error::other("--profile requires a name"))?,
+        ),
+        Some("--smoke-network" | "--smoke-network-failure") => {
+            let address = args
+                .next()
+                .ok_or_else(|| io::Error::other("Network smoke requires a loopback URL"))?;
+            network_smoke = Some(network_smoke::NetworkSmoke::startup(
+                &address,
+                argument.as_deref() == Some("--smoke-network-failure"),
+                &mut opts,
+                &mut prefs,
+            )?);
+            std::env::var("ROUTE_SMOKE_PROFILE").ok()
+        }
+        _ => None,
+    };
+    if args.next().is_some() {
+        return Err(io::Error::other("Unexpected extra argument").into());
+    }
+    let private_window = argument.as_deref() == Some("--private")
+        || network_smoke.is_some() && std::env::var("ROUTE_SMOKE_PRIVATE").as_deref() == Ok("1");
+    if private_window && profile_name.is_some() {
+        return Err(io::Error::other("A private window cannot use a persistent profile").into());
+    }
+    opts.temporary_storage = private_window;
+    let profile = profile_name
+        .as_deref()
+        .map(profile::Profile::open)
+        .transpose()?;
+    let clear_cookies_on_exit = Rc::new(Cell::new(
+        profile
+            .as_ref()
+            .map(profile::Profile::clear_cookies_on_exit)
+            .transpose()?
+            .unwrap_or(false),
+    ));
+    if let Some(profile) = &profile {
+        if clear_cookies_on_exit.get() {
+            profile.remove_persisted_cookies()?;
+        }
+        opts.config_dir = Some(profile.directory().to_owned());
+        if let Some(proxy) = profile.http_proxy()? {
+            prefs.network_http_no_proxy.clear();
+            prefs.network_http_proxy_uri = proxy.to_string();
+            prefs.network_https_proxy_uri = proxy.to_string();
+        }
+    }
+    let pointer_smoke = argument.as_deref() == Some("--smoke-pointer");
+    let keyboard_smoke = argument.as_deref() == Some("--smoke-keyboard");
+    let resize_smoke = argument.as_deref() == Some("--smoke-resize");
+    let tabs_smoke = argument.as_deref() == Some("--smoke-tabs");
+    let navigation_smoke = pointer_smoke
+        || keyboard_smoke
+        || resize_smoke
+        || tabs_smoke
+        || argument.as_deref() == Some("--smoke-navigation");
+    let smoke = match argument.as_deref() {
+        Some(
+            "--smoke"
+            | "--smoke-navigation"
+            | "--smoke-pointer"
+            | "--smoke-keyboard"
+            | "--smoke-resize"
+            | "--smoke-tabs"
+            | "--smoke-network"
+            | "--smoke-network-failure",
+        ) => true,
+        None | Some("--profile" | "--private") => false,
+        Some(_) => return Err(io::Error::other("Unrecognized argument").into()),
+    };
+    let appearance_smoke = network_smoke
+        .as_ref()
+        .and_then(|_| std::env::var("ROUTE_SMOKE_APPEARANCE").ok());
+    let received_frame = Rc::new(Cell::new(None));
+    let frame_seen = received_frame.clone();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let preview = Preview::new()?;
+    let shell_ready = startup.elapsed();
+    preview.set_private_window(private_window);
+    if !prefs.network_http_proxy_uri.is_empty() || !prefs.network_https_proxy_uri.is_empty() {
+        preview.set_connection_mode("HTTP(S) proxy configured".into());
+    }
+    let profile_directory = profile
+        .as_ref()
+        .map(|profile| profile.directory().to_owned());
+    let appearance_path = profile_directory
+        .as_ref()
+        .map(|directory| directory.join("appearance"));
+    if let Some(saved) = appearance_path
+        .as_ref()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+    {
+        preview.set_appearance(match saved.as_str() {
+            "light" => 1,
+            "dark" => 2,
+            _ => 0,
+        });
+    }
+    let appearance_window = preview.as_weak();
+    preview.on_choose_appearance(move |choice| {
+        if let Some(window) = appearance_window.upgrade() {
+            let saved = match choice {
+                1 => "light",
+                2 => "dark",
+                _ => "system",
+            };
+            window.set_appearance(choice);
+            if let Some(path) = &appearance_path {
+                if let Err(error) = std::fs::write(path, saved) {
+                    eprintln!("Could not save appearance: {error}");
+                }
+            }
+        }
+    });
+    let saved_session = profile_directory
+        .as_deref()
+        .map(session::Session::load)
+        .transpose();
+    let saved_session = match saved_session {
+        Ok(saved) => saved.flatten(),
+        Err(error) => {
+            preview.set_privacy_message(format!("Saved tabs could not be read: {error}").into());
+            None
+        }
+    };
+    let restore_tabs = Rc::new(Cell::new(saved_session.is_some()));
+    preview.set_current_profile(
+        profile_name
+            .as_deref()
+            .unwrap_or("Temporary profile")
+            .into(),
+    );
+    preview.set_persistent_profile(profile_directory.is_some());
+    preview.set_restore_tabs(restore_tabs.get());
+    let event_driven_smoke =
+        smoke && std::env::var("ROUTE_SMOKE_EVENT_DRIVEN").as_deref() == Ok("1");
+    let wake = ServoWake {
+        window: preview.as_weak(),
+        queued: Arc::new(AtomicBool::new(false)),
+    };
+    let ui_wake = wake.clone();
+    preview.on_request_pump(move || ui_wake.wake());
+    let tabs = SharedTabs::default();
+    let engine_start = Instant::now();
+    let servo = ServoBuilder::default()
+        .opts(opts)
+        .preferences(prefs)
+        .event_loop_waker(Box::new(wake.clone()))
+        .build();
+    let engine_ready = engine_start.elapsed();
+    let adblock = match adblocker::AdBlocker::load(profile_directory.as_deref()) {
+        Ok(adblock) => adblock,
+        Err(error) => {
+            preview.set_privacy_message(
+                format!("Additional filters could not be loaded: {error}").into(),
+            );
+            adblocker::AdBlocker::with_rules(String::new())
+        }
+    };
+    let ready = Rc::new(FrameReady {
+        adblock,
+        active: Cell::new(None),
+        tabs: Rc::downgrade(&tabs),
+        journal: RefCell::default(),
+        journal_dirty: Cell::new(false),
+        ime_controls: RefCell::default(),
+        tabs_smoke,
+        dirty: Cell::new(false),
+        navigation_smoke: navigation_smoke || network_smoke.is_some(),
+        smoke_reload: Cell::new(0),
+        smoke_saw_loading: Cell::new(false),
+        pointer_smoke,
+        keyboard_smoke,
+        resize_smoke,
+        preview: preview.as_weak(),
+    });
+    let session = saved_session.unwrap_or_default();
+    let mut initial_tabs = session.tabs;
+    if initial_tabs.is_empty() {
+        initial_tabs.push(None);
+    }
+    let views = initial_tabs
+        .into_iter()
+        .map(|url| build_tab(&servo, ready.clone(), url))
+        .collect::<Result<Vec<_>, _>>()?;
+    *tabs.borrow_mut() = Tabs {
+        active: session.active.min(views.len() - 1),
+        views,
+    };
+    show_active(&preview, &tabs, &ready, None);
+    connect_page_pointer(&preview, &tabs);
+    connect_page_keyboard(&preview, &tabs, &ready);
+
+    let privacy_window = preview.as_weak();
+    let restore_setting = restore_tabs.clone();
+    let restore_directory = profile_directory.clone();
+    preview.on_set_restore_tabs(move |enabled| {
+        let (Some(window), Some(directory)) =
+            (privacy_window.upgrade(), restore_directory.as_deref())
+        else {
+            return;
+        };
+        if !enabled {
+            if let Err(error) = session::Session::clear(directory) {
+                window.set_restore_tabs(restore_setting.get());
+                window.set_privacy_message(
+                    format!("Saved tabs could not be cleared: {error}").into(),
+                );
+                return;
+            }
+        }
+        restore_setting.set(enabled);
+        window.set_restore_tabs(enabled);
+        window.set_privacy_message("".into());
+    });
+
+    let open_profile_window = preview.as_weak();
+    preview.on_open_profile(move |name| {
+        let Some(window) = open_profile_window.upgrade() else {
+            return;
+        };
+        let name = name.trim();
+        if !profile::valid_name(name) {
+            window.set_privacy_message("Use 1–32 lowercase letters, digits or hyphens.".into());
+            return;
+        }
+        if window.get_current_profile() == name {
+            window.set_privacy_message("This profile is already open here.".into());
+            return;
+        }
+        let launched = std::env::current_exe().and_then(|exe| {
+            std::process::Command::new(exe)
+                .arg("--profile")
+                .arg(name)
+                .spawn()
+        });
+        let message = match launched {
+            Ok(_) => "Profile launch requested.".into(),
+            Err(error) => format!("Could not launch profile: {error}").into(),
+        };
+        window.set_privacy_message(message);
+    });
+
+    let private_window = preview.as_weak();
+    preview.on_open_private(move || {
+        let launched = std::env::current_exe()
+            .and_then(|exe| std::process::Command::new(exe).arg("--private").spawn());
+        if let Some(window) = private_window.upgrade() {
+            if let Err(error) = launched {
+                window
+                    .set_privacy_message(format!("Could not open private window: {error}").into());
+            }
+        }
+    });
+
+    let downloads = Rc::new(RefCell::new(downloads::Downloads::default()));
+    let download_rows = Rc::new(VecModel::<SharedString>::default());
+    preview.set_download_rows(ModelRc::from(download_rows.clone()));
+    let download_directory = profile_directory
+        .as_ref()
+        .map(|directory| directory.join("downloads"));
+    if let Some(directory) = &download_directory {
+        downloads::clean_partial(directory);
+    }
+    preview.set_download_message(match &download_directory {
+        Some(directory) => format!("Save to {}", directory.display()).into(),
+        None => "Open a persistent profile to save files.".into(),
+    });
+    let smoke_download_directory = download_directory.clone();
+    let download_window = preview.as_weak();
+    let cancel_downloads = downloads.clone();
+    preview.on_cancel_downloads(move || cancel_downloads.borrow_mut().cancel_all());
+    let start_downloads = downloads.clone();
+    let start_rows = download_rows.clone();
+    let download_wake = wake.clone();
+    preview.on_start_download(move |value| {
+        let (Some(window), Some(directory)) =
+            (download_window.upgrade(), download_directory.as_ref())
+        else {
+            return;
+        };
+        let Some(url) = web_address(value.as_str()) else {
+            window.set_download_message("Enter an HTTP(S) file address.".into());
+            return;
+        };
+        let wake = download_wake.clone();
+        match start_downloads
+            .borrow_mut()
+            .start(url, directory.clone(), move || wake.wake())
+        {
+            Ok((id, name)) => {
+                if start_rows.row_count() == 100 {
+                    start_rows.remove(0);
+                }
+                start_rows.push(format!("#{id} Downloading {name}").into());
+                window.set_download_message("Download started.".into());
+            }
+            Err(error) => window.set_download_message(error.to_string().into()),
+        }
+    });
+
+    preview.set_clear_cookies_on_exit(clear_cookies_on_exit.get());
+    let cookie_profile = profile_directory.clone();
+    let cookie_setting = clear_cookies_on_exit.clone();
+    let cookie_settings_window = preview.as_weak();
+    preview.on_set_clear_cookies_on_exit(move |enabled| {
+        let (Some(directory), Some(window)) = (&cookie_profile, cookie_settings_window.upgrade())
+        else {
+            return;
+        };
+        match profile::set_clear_cookies_on_exit(directory, enabled) {
+            Ok(()) => {
+                cookie_setting.set(enabled);
+                window.set_clear_cookies_on_exit(enabled);
+            }
+            Err(error) => {
+                window
+                    .set_privacy_message(format!("Could not save cookie setting: {error}").into());
+                window.set_clear_cookies_on_exit(cookie_setting.get());
+            }
+        }
+    });
+    let shutdown_cookies = servo.clone();
+    if cfg!(windows) {
+        if let Some(directory) = profile_directory.as_deref() {
+            connect_contact_autofill(&preview, &tabs, directory);
+        }
+    }
+    let site_cookie_servo = servo.clone();
+    let site_cookie_tabs = tabs.clone();
+    let site_cookie_window = preview.as_weak();
+    preview.on_clear_site_cookies(move || {
+        let Some(window) = site_cookie_window.upgrade() else {
+            return;
+        };
+        let Some(url) = site_cookie_tabs
+            .borrow()
+            .active()
+            .and_then(|view| view.url())
+        else {
+            return;
+        };
+        let Some(host) = url
+            .host_str()
+            .filter(|_| matches!(url.scheme(), "http" | "https"))
+        else {
+            window.set_privacy_message("Open an HTTP(S) site first.".into());
+            return;
+        };
+        let manager = site_cookie_servo.site_data_manager();
+        let cookies = servo::StorageType::Cookies;
+        let sites: Vec<_> = manager
+            .site_data(cookies)
+            .into_iter()
+            .map(|site| site.name())
+            .filter(|site| {
+                host == site
+                    || host
+                        .strip_suffix(site)
+                        .is_some_and(|prefix| prefix.ends_with('.'))
+            })
+            .collect();
+        if sites.is_empty() {
+            window.set_privacy_message("There are no cookies for this site.".into());
+            return;
+        }
+        let names: Vec<_> = sites.iter().map(String::as_str).collect();
+        manager.clear_site_data(&names, cookies);
+        window.set_privacy_message("Cookies for this site were cleared.".into());
+    });
+    let cookies_servo = servo.clone();
+    let cookies_window = preview.as_weak();
+    preview.on_clear_cookies(move || {
+        let Some(window) = cookies_window.upgrade() else {
+            return;
+        };
+        window.set_clearing_cookies(true);
+        window.set_privacy_message("Clearing cookies…".into());
+        let done_window = cookies_window.clone();
+        cookies_servo
+            .site_data_manager()
+            .clear_cookies(Some(Box::new(move || {
+                if let Some(window) = done_window.upgrade() {
+                    window.set_clearing_cookies(false);
+                    window.set_privacy_message("Profile cookies cleared.".into());
+                }
+            })));
+    });
+    if network_smoke.as_ref().is_some_and(|test| test.save_session) {
+        preview.invoke_set_restore_tabs(true);
+    }
+
+    let cache_servo = servo.clone();
+    let cache_window = preview.as_weak();
+    preview.on_clear_http_cache(move || {
+        cache_servo.network_manager().clear_cache();
+        if let Some(window) = cache_window.upgrade() {
+            window.set_privacy_message("HTTP cache clear requested.".into());
+        }
+    });
+
+    let inspector = ready.clone();
+    let inspector_window = preview.as_weak();
+    preview.on_refresh_inspector(move || {
+        if let Some(window) = inspector_window.upgrade() {
+            inspector.refresh_inspector(&window);
+        }
+    });
+    let clear_inspector = ready.clone();
+    let clear_window = preview.as_weak();
+    preview.on_clear_inspector(move || {
+        if let Some(tab) = clear_inspector.active.get() {
+            clear_inspector.journal.borrow_mut().clear(tab);
+        }
+        if let Some(window) = clear_window.upgrade() {
+            clear_inspector.refresh_inspector(&window);
+        }
+    });
+
+    let new_tab_servo = servo.clone();
+    let new_tab_tabs = tabs.clone();
+    let new_tab_ready = ready.clone();
+    let new_tab_window = preview.as_weak();
+    preview.on_new_tab(move || {
+        let Some(window) = new_tab_window.upgrade() else {
+            return;
+        };
+        let view = match build_tab(&new_tab_servo, new_tab_ready.clone(), None) {
+            Ok(view) => view,
+            Err(error) => {
+                window.set_navigation_error(format!("Could not open tab: {error}").into());
+                return;
+            }
+        };
+        let previous = {
+            let mut tabs = new_tab_tabs.borrow_mut();
+            let previous = tabs.active();
+            tabs.views.push(view);
+            tabs.active = tabs.views.len() - 1;
+            previous
+        };
+        show_active(&window, &new_tab_tabs, &new_tab_ready, previous);
+        window.invoke_focus_address();
+    });
+
+    let select_tabs = tabs.clone();
+    let select_ready = ready.clone();
+    let select_window = preview.as_weak();
+    preview.on_select_tab(move |index| {
+        let Some(window) = select_window.upgrade() else {
+            return;
+        };
+        let previous = {
+            let mut tabs = select_tabs.borrow_mut();
+            let index = index as usize;
+            if index >= tabs.views.len() || index == tabs.active {
+                return;
+            }
+            let previous = tabs.active();
+            tabs.active = index;
+            previous
+        };
+        show_active(&window, &select_tabs, &select_ready, previous);
+    });
+
+    let cycle_tabs = tabs.clone();
+    let cycle_window = preview.as_weak();
+    preview.on_cycle_tab(move |direction| {
+        let selection = {
+            let tabs = cycle_tabs.borrow();
+            let count = tabs.views.len() as i32;
+            (count > 0).then(|| (tabs.active as i32 + direction).rem_euclid(count))
+        };
+        if let (Some(window), Some(index)) = (cycle_window.upgrade(), selection) {
+            window.invoke_select_tab(index);
+        }
+    });
+    let numbered_tabs = tabs.clone();
+    let numbered_window = preview.as_weak();
+    preview.on_numbered_tab(move |number| {
+        let Some(window) = numbered_window.upgrade() else {
+            return;
+        };
+        let Ok(number) = number.parse::<i32>() else {
+            return;
+        };
+        let count = numbered_tabs.borrow().views.len() as i32;
+        let index = if number == 9 { count - 1 } else { number - 1 };
+        window.invoke_select_tab(index);
+    });
+
+    let close_tabs = tabs.clone();
+    let close_ready = ready.clone();
+    let close_window = preview.as_weak();
+    preview.on_close_tab(move || {
+        let Some(window) = close_window.upgrade() else {
+            return;
+        };
+        let removed = {
+            let mut tabs = close_tabs.borrow_mut();
+            if tabs.views.len() <= 1 {
+                tabs.views.clear();
+                let _ = slint::quit_event_loop();
+                return;
+            }
+            let index = tabs.active;
+            let removed = tabs.views.remove(index);
+            tabs.active = index.min(tabs.views.len() - 1);
+            removed
+        };
+        close_ready.journal.borrow_mut().clear(removed.id());
+        close_ready.ime_controls.borrow_mut().remove(&removed.id());
+        show_active(&window, &close_tabs, &close_ready, Some(removed));
+    });
+
+    let navigation_tabs = tabs.clone();
+    let navigation_window = preview.as_weak();
+    preview.on_navigate(move |address| {
+        let Some(window) = navigation_window.upgrade() else {
+            return;
+        };
+        let Some(url) = web_address(address.as_str()) else {
+            window.set_navigation_error("Enter a domain or an HTTP(S) address.".into());
+            return;
+        };
+        window.set_navigation_error("".into());
+        if let Some(view) = navigation_tabs.borrow().active() {
+            view.load(url);
+        }
+    });
+
+    let back_tabs = tabs.clone();
+    preview.on_go_back(move || {
+        if let Some(view) = back_tabs.borrow().active().filter(WebView::can_go_back) {
+            view.go_back(1);
+        }
+    });
+    let forward_tabs = tabs.clone();
+    preview.on_go_forward(move || {
+        if let Some(view) = forward_tabs
+            .borrow()
+            .active()
+            .filter(WebView::can_go_forward)
+        {
+            view.go_forward(1);
+        }
+    });
+    let reload_tabs = tabs.clone();
+    preview.on_reload(move || {
+        if let Some(view) = reload_tabs.borrow().active() {
+            view.reload();
+        }
+    });
+
+    let smoke_close_download =
+        network_smoke.is_some() && std::env::var("ROUTE_SMOKE_DOWNLOAD").as_deref() == Ok("close");
+    let smoke_cancel_download =
+        network_smoke.is_some() && std::env::var("ROUTE_SMOKE_DOWNLOAD").as_deref() == Ok("cancel");
+    let smoke_download =
+        network_smoke.is_some() && std::env::var("ROUTE_SMOKE_DOWNLOAD").as_deref() == Ok("1");
+    let report_startup = smoke && std::env::var("ROUTE_BENCH_STARTUP").as_deref() == Ok("1");
+    let mut first_frame_reported = false;
+    let mut smoke_step = SmokeStep::Start;
+    let mut observed_frame = None;
+
+    let timer = Timer::default();
+    let session_tabs = tabs.clone();
+    let closing_downloads = downloads.clone();
+    let window = preview.as_weak();
+    let pump = RefCell::new(move || {
+        if smoke && Instant::now() >= deadline {
+            eprintln!(
+                "Smoke test timed out waiting for {smoke_step:?}; last frame {observed_frame:?}"
+            );
+            let _ = slint::quit_event_loop();
+            return;
+        }
+
+        let Some(preview) = window.upgrade() else {
+            return;
+        };
+        if (smoke_cancel_download || smoke_close_download)
+            && matches!(smoke_step, SmokeStep::Download)
+            && smoke_download_directory
+                .as_ref()
+                .and_then(|path| std::fs::read_dir(path).ok())
+                .is_some_and(|files| {
+                    files.flatten().any(|entry| {
+                        entry.path().extension().is_some_and(|ext| ext == "part")
+                            && entry.metadata().is_ok_and(|metadata| metadata.len() > 0)
+                    })
+                })
+        {
+            if smoke_close_download {
+                frame_seen.set(Some(()));
+                let _ = slint::quit_event_loop();
+                return;
+            }
+            preview.invoke_cancel_downloads();
+        }
+        for update in downloads.borrow_mut().updates() {
+            let canceled = matches!(update.result, downloads::ResultState::Canceled);
+            let id = update.id;
+            let prefix = format!("#{id} ");
+            let (label, saved) = match update.result {
+                downloads::ResultState::Saved(path) => {
+                    (format!("{prefix}Saved {}", path.display()), true)
+                }
+                downloads::ResultState::Canceled => (format!("{prefix}Canceled"), false),
+                downloads::ResultState::Failed(error) => (format!("{prefix}{error}"), false),
+            };
+            if let Some(index) = download_rows
+                .iter()
+                .position(|row| row.as_str().starts_with(&prefix))
+            {
+                download_rows.set_row_data(index, label.clone().into());
+            }
+            preview.set_download_message(label.into());
+            if matches!(smoke_step, SmokeStep::Download) {
+                let expected = if smoke_cancel_download {
+                    canceled
+                } else {
+                    saved
+                        != network_smoke
+                            .as_ref()
+                            .is_some_and(|test| test.expect_failure)
+                };
+                if expected {
+                    frame_seen.set(Some(()));
+                }
+                let _ = slint::quit_event_loop();
+                return;
+            }
+        }
+        let Some(webview) = tabs.borrow().active() else {
+            return;
+        };
+        let context = webview.rendering_context();
+        let viewport = viewport(
+            preview.get_page_width(),
+            preview.get_page_height(),
+            preview.window().scale_factor(),
+        );
+        if let Some((size, scale)) = viewport {
+            let mut hidpi = webview.hidpi_scale_factor();
+            if hidpi.0 != scale {
+                hidpi.0 = scale;
+                webview.set_hidpi_scale_factor(hidpi);
+            }
+            if context.size() != size {
+                webview.resize(size);
+            }
+        }
+
+        servo.spin_event_loop();
+        if ready.journal_dirty.get() {
+            ready.refresh_inspector(&preview);
+        }
+        let Some((size, _)) = viewport else { return };
+        if matches!(smoke_step, SmokeStep::ClearCookies) && !preview.get_clearing_cookies() {
+            let test = network_smoke.as_ref().expect("cookie clearing test");
+            ready.smoke_saw_loading.set(false);
+            preview.set_inspector_open(true);
+            preview.invoke_navigate(test.input.as_str().into());
+            smoke_step = SmokeStep::Network;
+        }
+        if !ready.dirty.replace(false) {
+            return;
+        }
+        webview.paint();
+        if !smoke && preview.get_new_tab_page() {
+            return;
+        }
+        let bounds = DeviceIntRect::new(
+            DeviceIntPoint::origin(),
+            DeviceIntPoint::new(size.width as i32, size.height as i32),
+        );
+        if let Some(frame) = context.read_to_image(bounds) {
+            if report_startup && !first_frame_reported {
+                first_frame_reported = true;
+                eprintln!(
+                    "ROUTE_STARTUP shell_ms={} engine_ms={} first_frame_ms={}",
+                    shell_ready.as_millis(),
+                    engine_ready.as_millis(),
+                    startup.elapsed().as_millis()
+                );
+            }
+            let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+                frame.as_raw(),
+                frame.width(),
+                frame.height(),
+            );
+            if !smoke {
+                preview.set_frame(Image::from_rgba8(buffer));
+                return;
+            }
+            let pixel = frame
+                .get_pixel_checked(
+                    size.width.saturating_sub(12),
+                    size.height.saturating_sub(12),
+                )
+                .map(|p| p.0);
+            preview.set_frame(Image::from_rgba8(buffer));
+
+            let back = preview.get_can_go_back();
+            let forward = preview.get_can_go_forward();
+            let address = preview.get_address();
+            let start_page =
+                pixel == Some([0, 0, 128, 255]) && address.is_empty() && preview.get_new_tab_page();
+            observed_frame = Some((pixel, preview.get_page_width(), preview.get_page_height()));
+            let destination = pixel == Some([0, 128, 0, 255]) && address == SMOKE_ADDRESS;
+            smoke_step = match smoke_step {
+                SmokeStep::Start
+                    if start_page
+                        && (smoke_download || smoke_cancel_download || smoke_close_download) =>
+                {
+                    let test = network_smoke.as_ref().expect("download test");
+                    preview.invoke_start_download(test.input.as_str().into());
+                    SmokeStep::Download
+                }
+                SmokeStep::Start
+                    if network_smoke
+                        .as_ref()
+                        .is_some_and(|test| test.restore_session)
+                        && pixel == Some([0, 128, 0, 255])
+                        && !preview.get_loading() =>
+                {
+                    let test = network_smoke.as_ref().expect("restore test");
+                    if address == test.url.as_str() {
+                        SmokeStep::Complete
+                    } else {
+                        return;
+                    }
+                }
+                SmokeStep::Start
+                    if start_page
+                        && network_smoke
+                            .as_ref()
+                            .is_some_and(|test| test.clear_cookies) =>
+                {
+                    preview.invoke_clear_cookies();
+                    SmokeStep::ClearCookies
+                }
+                SmokeStep::Start
+                    if start_page
+                        && network_smoke
+                            .as_ref()
+                            .is_some_and(|test| !test.restore_session) =>
+                {
+                    let test = network_smoke.as_ref().expect("checked network smoke");
+                    ready.smoke_saw_loading.set(false);
+                    preview.set_inspector_open(true);
+                    preview.invoke_navigate(test.input.as_str().into());
+                    SmokeStep::Network
+                }
+                SmokeStep::Network if ready.smoke_saw_loading.get() && !preview.get_loading() => {
+                    let test = network_smoke.as_ref().expect("network smoke step");
+                    if address != test.url.as_str() {
+                        return;
+                    }
+                    let record =
+                        format!("GET  {}  · Page", test.url.origin().ascii_serialization());
+                    if !preview
+                        .get_request_rows()
+                        .iter()
+                        .any(|row| row == record.as_str())
+                    {
+                        return;
+                    }
+                    let received_marker = pixel == Some([0, 128, 0, 255]);
+                    if received_marker == test.expect_failure {
+                        return;
+                    }
+                    SmokeStep::Complete
+                }
+                SmokeStep::Start if start_page && navigation_smoke => {
+                    if tabs_smoke {
+                        preview.set_inspector_open(true);
+                    }
+                    preview.invoke_navigate("route.invalid/smoke".into());
+                    SmokeStep::Destination
+                }
+                SmokeStep::Start if start_page => SmokeStep::Complete,
+                SmokeStep::Destination
+                    if destination
+                        && tabs_smoke
+                        && back
+                        && preview.get_request_rows().row_data(0).as_deref()
+                            == Some("GET  https://route.invalid  · Page") =>
+                {
+                    smoke_click(
+                        &preview,
+                        slint::LogicalPosition::new(
+                            preview.get_new_tab_center_x(),
+                            preview.get_new_tab_center_y(),
+                        ),
+                    );
+                    SmokeStep::NewTab
+                }
+                SmokeStep::NewTab
+                    if start_page
+                        && !back
+                        && preview.get_active_tab() == 1
+                        && preview.get_request_rows().row_count() == 0 =>
+                {
+                    preview.invoke_navigate(SECOND_TAB_ADDRESS.into());
+                    SmokeStep::SecondTab
+                }
+                SmokeStep::SecondTab
+                    if pixel == Some([255, 165, 0, 255])
+                        && address == SECOND_TAB_ADDRESS
+                        && back =>
+                {
+                    smoke_chord(
+                        &preview,
+                        slint::platform::Key::Control,
+                        slint::platform::Key::Tab.into(),
+                    );
+                    SmokeStep::FirstTab
+                }
+                SmokeStep::FirstTab if destination && back && preview.get_active_tab() == 0 => {
+                    smoke_chord(&preview, slint::platform::Key::Control, "2".into());
+                    SmokeStep::CloseTab
+                }
+                SmokeStep::CloseTab
+                    if pixel == Some([255, 165, 0, 255]) && address == SECOND_TAB_ADDRESS =>
+                {
+                    smoke_chord(&preview, slint::platform::Key::Control, "w".into());
+                    SmokeStep::RemainingTab
+                }
+                SmokeStep::RemainingTab
+                    if destination
+                        && back
+                        && tabs.borrow().views.len() == 1
+                        && preview.get_request_rows().row_data(0).as_deref()
+                            == Some("GET  https://route.invalid  · Page") =>
+                {
+                    preview.invoke_clear_inspector();
+                    if preview.get_request_rows().row_count() != 0 {
+                        return;
+                    }
+                    SmokeStep::Complete
+                }
+                SmokeStep::Destination
+                    if resize_smoke
+                        && address == SMOKE_ADDRESS
+                        && matches!(pixel, Some([0, 128, 0, 255] | [255, 165, 0, 255])) =>
+                {
+                    preview
+                        .window()
+                        .set_size(slint::LogicalSize::new(900., 540.));
+                    SmokeStep::Wide
+                }
+                SmokeStep::Wide
+                    if pixel == Some([255, 165, 0, 255]) && preview.get_page_width() >= 800. =>
+                {
+                    smoke_click(
+                        &preview,
+                        slint::LogicalPosition::new(
+                            preview.get_page_left() + preview.get_page_width() - 64.,
+                            preview.get_page_top() + preview.get_page_height() - 44.,
+                        ),
+                    );
+                    SmokeStep::WideClick
+                }
+                SmokeStep::WideClick if pixel == Some([128, 0, 128, 255]) => {
+                    preview
+                        .window()
+                        .set_size(slint::LogicalSize::new(520., 400.));
+                    SmokeStep::Narrow
+                }
+                SmokeStep::Narrow if destination && preview.get_page_width() < 800. => {
+                    SmokeStep::Complete
+                }
+                SmokeStep::Destination if destination && pointer_smoke => {
+                    smoke_click(&preview, slint::LogicalPosition::new(320., 180.));
+                    SmokeStep::Click
+                }
+                SmokeStep::Destination if destination && keyboard_smoke => {
+                    smoke_click(&preview, slint::LogicalPosition::new(320., 180.));
+                    smoke_key(&preview, "a".into());
+                    smoke_key(&preview, "\u{044f}".into());
+                    SmokeStep::Type
+                }
+                SmokeStep::Type if pixel == Some([128, 0, 128, 255]) => {
+                    smoke_key(&preview, slint::platform::Key::Backspace.into());
+                    SmokeStep::Backspace
+                }
+                SmokeStep::Backspace if pixel == Some([255, 165, 0, 255]) => {
+                    let mut composition = ime::Composition::default();
+                    composition.send(
+                        &webview,
+                        &winit::event::Ime::Preedit("\u{65e5}".into(), None),
+                    );
+                    composition.send(&webview, &winit::event::Ime::Commit("\u{65e5}".into()));
+                    SmokeStep::Composition
+                }
+                SmokeStep::Composition if pixel == Some([0, 128, 128, 255]) => {
+                    use slint::platform::{Key, WindowEvent};
+                    let control = Key::Control.into();
+                    preview
+                        .window()
+                        .dispatch_event(WindowEvent::KeyPressed { text: control });
+                    smoke_key(&preview, "l".into());
+                    preview.window().dispatch_event(WindowEvent::KeyReleased {
+                        text: Key::Control.into(),
+                    });
+                    smoke_key(&preview, "z".into());
+                    if preview.get_address() == "z" {
+                        SmokeStep::Complete
+                    } else {
+                        return;
+                    }
+                }
+                SmokeStep::Click if pixel == Some([128, 0, 128, 255]) => {
+                    preview.window().dispatch_event(
+                        slint::platform::WindowEvent::PointerScrolled {
+                            position: slint::LogicalPosition::new(320., 180.),
+                            delta_x: 0.,
+                            delta_y: -720.,
+                        },
+                    );
+                    SmokeStep::Scroll
+                }
+                SmokeStep::Scroll if pixel == Some([255, 165, 0, 255]) => SmokeStep::Complete,
+                SmokeStep::Destination if destination && back && !forward => {
+                    smoke_chord(
+                        &preview,
+                        slint::platform::Key::Alt,
+                        slint::platform::Key::LeftArrow.into(),
+                    );
+                    SmokeStep::Back
+                }
+                SmokeStep::Back if start_page && !back && forward => {
+                    smoke_chord(
+                        &preview,
+                        slint::platform::Key::Alt,
+                        slint::platform::Key::RightArrow.into(),
+                    );
+                    SmokeStep::Forward
+                }
+                SmokeStep::Forward if destination && back && !forward => {
+                    ready.smoke_reload.set(1);
+                    smoke_chord(&preview, slint::platform::Key::Control, "r".into());
+                    SmokeStep::Reload
+                }
+                SmokeStep::Reload
+                    if pixel == Some([255, 165, 0, 255]) && address == SMOKE_ADDRESS =>
+                {
+                    ready.smoke_reload.set(2);
+                    ready.smoke_saw_loading.set(false);
+                    smoke_key(&preview, slint::platform::Key::F5.into());
+                    SmokeStep::FunctionReload
+                }
+                SmokeStep::FunctionReload
+                    if pixel == Some([128, 0, 128, 255])
+                        && address == SMOKE_ADDRESS
+                        && ready.smoke_saw_loading.get()
+                        && !preview.get_loading() =>
+                {
+                    SmokeStep::Complete
+                }
+                _ => return,
+            };
+            if matches!(smoke_step, SmokeStep::Complete) {
+                frame_seen.set(Some(()));
+                Timer::single_shot(Duration::from_millis(150), || {
+                    let _ = slint::quit_event_loop();
+                });
+            }
+        }
+    });
+    preview.on_pump(move || (pump.borrow_mut())());
+    if smoke && !event_driven_smoke {
+        let smoke_window = preview.as_weak();
+        timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
+            if let Some(window) = smoke_window.upgrade() {
+                window.invoke_pump();
+            }
+        });
+    } else if event_driven_smoke {
+        let checked = received_frame.clone();
+        let watch_window = preview.as_weak();
+        Timer::single_shot(Duration::from_secs(30), move || {
+            if checked.get().is_none() {
+                if let Some(window) = watch_window.upgrade() {
+                    window.invoke_pump();
+                }
+            }
+        });
+    }
+    preview.show()?;
+    if resize_smoke {
+        preview
+            .window()
+            .set_size(slint::LogicalSize::new(640., 420.));
+    }
+    wake.wake();
+    preview.window().with_winit_window(|window| {
+        preview.set_system_dark(window.theme() == Some(winit::window::Theme::Dark));
+    });
+    if appearance_smoke.as_deref() == Some("restore")
+        && (preview.get_appearance() != 2 || !preview.get_dark())
+    {
+        return Err(io::Error::other("Dark appearance did not survive restart").into());
+    }
+    if appearance_smoke.as_deref() == Some("save") {
+        preview.invoke_choose_appearance(0);
+        preview.set_system_dark(true);
+        assert!(preview.get_dark());
+        preview.set_system_dark(false);
+        assert!(!preview.get_dark());
+        preview.invoke_choose_appearance(1);
+        preview.set_system_dark(true);
+        assert!(!preview.get_dark());
+        preview.invoke_choose_appearance(2);
+        preview.set_system_dark(false);
+        assert!(preview.get_dark());
+    }
+    let result = slint::run_event_loop();
+    closing_downloads.borrow_mut().shutdown();
+    if clear_cookies_on_exit.get() {
+        shutdown_cookies.site_data_manager().clear_cookies(None);
+    }
+    let hide = preview.hide();
+    timer.stop();
+    result?;
+    hide?;
+    if restore_tabs.get() {
+        if let Some(directory) = profile_directory.as_deref() {
+            let tabs = session_tabs.borrow();
+            session::Session::from_open_tabs(
+                tabs.views.iter().map(WebView::url).collect(),
+                tabs.active,
+            )
+            .save(directory)?;
+        }
+    }
+    if smoke && received_frame.get().is_none() {
+        return Err(io::Error::other("Servo did not deliver the expected HTML frame").into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::viewport;
+    use dpi::PhysicalSize;
+
+    #[test]
+    fn viewport_uses_dpi_and_preserves_aspect_when_capped() {
+        assert_eq!(
+            viewport(640., 360., 1.5),
+            Some((PhysicalSize::new(960, 540), 1.5))
+        );
+        assert_eq!(
+            viewport(8192., 1024., 2.),
+            Some((PhysicalSize::new(4096, 512), 0.5))
+        );
+        assert_eq!(
+            viewport(4096., 4096., 2.),
+            Some((PhysicalSize::new(2048, 2048), 0.5))
+        );
+        assert!(viewport(0., 360., 1.).is_none());
+    }
+}
