@@ -97,3 +97,14 @@ jobs:
             echo "Checking $scenario without a polling timer"
             xvfb-run -a servo-target/debug/route-servo-slint-spike "--smoke-$scenario"
           done
+      - name: Measure process startup
+        if: runner.os == 'Linux'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: xvfb-run -a python prototypes/servo-slint/tests/benchmark_startup.py servo-target/debug/route-servo-slint-spike route-startup.json
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: ROUTE-Startup-Linux
+          path: route-startup.json
+          if-no-files-found: error

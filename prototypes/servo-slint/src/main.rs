@@ -1384,6 +1384,7 @@ fn main() {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let startup = Instant::now();
     let mut args = std::env::args().skip(1);
     let argument = args.next();
     let mut opts = servo::Opts::default();
@@ -1470,6 +1471,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let frame_seen = received_frame.clone();
     let deadline = Instant::now() + Duration::from_secs(30);
     let preview = Preview::new()?;
+    let shell_ready = startup.elapsed();
     preview.set_private_window(private_window);
     if !prefs.network_http_proxy_uri.is_empty() || !prefs.network_https_proxy_uri.is_empty() {
         preview.set_connection_mode("HTTP(S) proxy configured".into());
@@ -1535,11 +1537,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let ui_wake = wake.clone();
     preview.on_request_pump(move || ui_wake.wake());
     let tabs = SharedTabs::default();
+    let engine_start = Instant::now();
     let servo = ServoBuilder::default()
         .opts(opts)
         .preferences(prefs)
         .event_loop_waker(Box::new(wake.clone()))
         .build();
+    let engine_ready = engine_start.elapsed();
     let adblock = match adblocker::AdBlocker::load(profile_directory.as_deref()) {
         Ok(adblock) => adblock,
         Err(error) => {
@@ -1950,6 +1954,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         network_smoke.is_some() && std::env::var("ROUTE_SMOKE_DOWNLOAD").as_deref() == Ok("cancel");
     let smoke_download =
         network_smoke.is_some() && std::env::var("ROUTE_SMOKE_DOWNLOAD").as_deref() == Ok("1");
+    let report_startup = smoke && std::env::var("ROUTE_BENCH_STARTUP").as_deref() == Ok("1");
+    let mut first_frame_reported = false;
+    let mut next_frame = Instant::now();
+    let mut redraw_scheduled = false;
     let mut smoke_step = SmokeStep::Start;
     let mut observed_frame = None;
 
@@ -2054,9 +2062,25 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             preview.invoke_navigate(test.input.as_str().into());
             smoke_step = SmokeStep::Network;
         }
-        if !ready.dirty.replace(false) {
+        if !ready.dirty.get() {
             return;
         }
+        let now = Instant::now();
+        if now < next_frame {
+            if !redraw_scheduled {
+                redraw_scheduled = true;
+                let window = preview.as_weak();
+                Timer::single_shot(next_frame - now, move || {
+                    if let Some(window) = window.upgrade() {
+                        window.invoke_pump();
+                    }
+                });
+            }
+            return;
+        }
+        redraw_scheduled = false;
+        ready.dirty.set(false);
+        next_frame = now + Duration::from_millis(16);
 
         webview.paint();
         if !smoke && preview.get_new_tab_page() {
@@ -2067,6 +2091,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             DeviceIntPoint::new(size.width as i32, size.height as i32),
         );
         if let Some(frame) = context.read_to_image(bounds) {
+            if report_startup && !first_frame_reported {
+                first_frame_reported = true;
+                eprintln!(
+                    "ROUTE_STARTUP shell_ms={} engine_ms={} first_frame_ms={}",
+                    shell_ready.as_millis(),
+                    engine_ready.as_millis(),
+                    startup.elapsed().as_millis()
+                );
+            }
             let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
                 frame.as_raw(),
                 frame.width(),

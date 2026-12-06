@@ -1,0 +1,50 @@
+name: ROUTE optimized Windows build
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/route-windows-optimized.yml"
+      - "prototypes/servo-slint/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: route-windows-optimized-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  release:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/route-release-target
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.100.0 --profile minimal
+      - name: Locate LLVM
+        shell: pwsh
+        run: |
+          $llvm = Join-Path $env:ProgramFiles "LLVM/bin"
+          if (!(Test-Path (Join-Path $llvm "libclang.dll"))) {
+            throw "LLVM libclang.dll is missing"
+          }
+          "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            route-release-target
+          key: route-release-windows-v1-${{ hashFiles('prototypes/servo-slint/Cargo.lock') }}
+      - name: Build and test optimized binary
+        shell: pwsh
+        run: |
+          cargo +1.100.0 test --release --locked --manifest-path prototypes/servo-slint/Cargo.toml -j 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo +1.100.0 build --release --locked --manifest-path prototypes/servo-slint/Cargo.toml -j 4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ROUTE-Browser-Windows-x64-Optimized
+          path: route-release-target/release/route-servo-slint-spike.exe
+          if-no-files-found: error
