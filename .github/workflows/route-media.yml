@@ -90,11 +90,11 @@ jobs:
       - name: Build and test the media-enabled browser
         shell: pwsh
         run: |
-          $profile = @()
-          if ($env:RUNNER_OS -eq 'Windows') { $profile = @('--release') }
-          cargo +1.100.0 test @profile --locked --manifest-path prototypes/servo-slint/Cargo.toml --features media -j 4
+          $routeBuildFlags = @()
+          if ($env:RUNNER_OS -eq 'Windows') { $routeBuildFlags = @('--release') }
+          cargo +1.100.0 test @routeBuildFlags --locked --manifest-path prototypes/servo-slint/Cargo.toml --features media -j 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo +1.100.0 build @profile --locked --manifest-path prototypes/servo-slint/Cargo.toml --features media -j 4
+          cargo +1.100.0 build @routeBuildFlags --locked --manifest-path prototypes/servo-slint/Cargo.toml --features media -j 4
       - uses: actions/cache/save@v4
         if: steps.media-cache.outputs.cache-hit != 'true'
         with:
