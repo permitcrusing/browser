@@ -68,8 +68,32 @@ impl Profile {
         parse_http_proxy(&value).map(Some)
     }
 
+    pub fn clear_cookies_on_exit(&self) -> io::Result<bool> {
+        self.directory.join("clear-cookies-on-exit").try_exists()
+    }
+
+    pub fn remove_persisted_cookies(&self) -> io::Result<()> {
+        remove_if_present(&self.directory.join("cookie_jar.json"))
+    }
+
     pub fn directory(&self) -> &Path {
         &self.directory
+    }
+}
+
+fn remove_if_present(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+pub fn set_clear_cookies_on_exit(directory: &Path, enabled: bool) -> io::Result<()> {
+    let path = directory.join("clear-cookies-on-exit");
+    if enabled {
+        File::create(path).map(drop)
+    } else {
+        remove_if_present(&path)
     }
 }
 

@@ -1,3 +1,5 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
 mod adblocker;
 mod address;
 mod downloads;
@@ -45,6 +47,7 @@ slint::slint! {
         in property <color> fill;
         callback clicked();
         height: 30px;
+        horizontal-stretch: 0;
         min-width: caption.preferred-width + 16px;
         border-radius: 6px;
         background: (root.selected || (touch.has-hover && root.enabled)) ? root.fill : transparent;
@@ -62,12 +65,12 @@ slint::slint! {
             vertical-alignment: center;
             overflow: elide;
         }
-        touch := TouchArea {
-            enabled: root.enabled;
-            clicked => { root.clicked(); }
-        }
         keyboard := FocusScope {
             enabled: root.enabled;
+            touch := TouchArea {
+                enabled: root.enabled;
+                clicked => { root.clicked(); }
+            }
             key-pressed(event) => {
                 if event.text == " " || event.text == Key.Return {
                     if !event.repeat { root.clicked(); }
@@ -125,6 +128,8 @@ slint::slint! {
         in property <bool> persistent-profile;
         in property <bool> restore-tabs;
         in property <bool> clearing-cookies;
+        in property <bool> clear-cookies-on-exit;
+        callback set-clear-cookies-on-exit(bool);
         in-out property <bool> block-ads: true;
         in-out property <string> privacy-message;
         callback set-restore-tabs(bool);
@@ -138,6 +143,8 @@ slint::slint! {
         in property <[string]> tab-labels;
         in property <int> active-tab;
         out property <bool> page-focused: page-focus-scope.has-focus;
+        out property <length> new-tab-center-x: new-tab-button.x + new-tab-button.width / 2;
+        out property <length> new-tab-center-y: new-tab-button.y + new-tab-button.height / 2;
         callback new-tab();
         callback close-tab();
         callback select-tab(int);
@@ -266,7 +273,7 @@ slint::slint! {
                             clicked => { root.select-tab(index); }
                         }
                     }
-                    ChromeButton {
+                    new-tab-button := ChromeButton {
                         label: "+";
                         accessible-label: "New tab";
                         ink: root.ink;
@@ -426,6 +433,12 @@ slint::slint! {
                         enabled: root.persistent-profile;
                         checked: root.restore-tabs;
                         toggled => { root.set-restore-tabs(self.checked); }
+                    }
+                    CheckBox {
+                        text: "Clear cookies when this profile closes";
+                        enabled: root.persistent-profile;
+                        checked: root.clear-cookies-on-exit;
+                        toggled => { root.set-clear-cookies-on-exit(self.checked); }
                     }
                     CheckBox {
                         text: "Block ads and trackers";
@@ -1233,7 +1246,19 @@ const SECOND_TAB_ADDRESS: &str = "https://other.invalid/smoke";
 const SMOKE_ADDRESS: &str = "https://route.invalid/smoke";
 const START_PAGE: &str = "data:text/html,<body%20style='background:navy;color:white'><h1>Servo%20rendered%20this%20page</h1></body>";
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("ROUTE Browser: {error}");
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let directory = std::path::PathBuf::from(local).join("ROUTE Browser");
+            let _ = std::fs::create_dir_all(&directory);
+            let _ = std::fs::write(directory.join("last-error.txt"), error.to_string());
+        }
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let argument = args.next();
     let mut opts = servo::Opts::default();
@@ -1272,7 +1297,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .as_deref()
         .map(profile::Profile::open)
         .transpose()?;
+    let clear_cookies_on_exit = Rc::new(Cell::new(
+        profile
+            .as_ref()
+            .map(profile::Profile::clear_cookies_on_exit)
+            .transpose()?
+            .unwrap_or(false),
+    ));
     if let Some(profile) = &profile {
+        if clear_cookies_on_exit.get() {
+            profile.remove_persisted_cookies()?;
+        }
         opts.config_dir = Some(profile.directory().to_owned());
         if let Some(proxy) = profile.http_proxy()? {
             prefs.network_http_no_proxy.clear();
@@ -1531,6 +1566,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
+    preview.set_clear_cookies_on_exit(clear_cookies_on_exit.get());
+    let cookie_profile = profile_directory.clone();
+    let cookie_setting = clear_cookies_on_exit.clone();
+    let cookie_settings_window = preview.as_weak();
+    preview.on_set_clear_cookies_on_exit(move |enabled| {
+        let (Some(directory), Some(window)) = (&cookie_profile, cookie_settings_window.upgrade())
+        else {
+            return;
+        };
+        match profile::set_clear_cookies_on_exit(directory, enabled) {
+            Ok(()) => {
+                cookie_setting.set(enabled);
+                window.set_clear_cookies_on_exit(enabled);
+            }
+            Err(error) => {
+                window
+                    .set_privacy_message(format!("Could not save cookie setting: {error}").into());
+                window.set_clear_cookies_on_exit(cookie_setting.get());
+            }
+        }
+    });
+    let shutdown_cookies = servo.clone();
     let cookies_servo = servo.clone();
     let cookies_window = preview.as_weak();
     preview.on_clear_cookies(move || {
@@ -1941,7 +1998,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         && preview.get_request_rows().row_data(0).as_deref()
                             == Some("GET  https://route.invalid  · Page") =>
                 {
-                    smoke_chord(&preview, slint::platform::Key::Control, "t".into());
+                    smoke_click(
+                        &preview,
+                        slint::LogicalPosition::new(
+                            preview.get_new_tab_center_x(),
+                            preview.get_new_tab_center_y(),
+                        ),
+                    );
                     SmokeStep::NewTab
                 }
                 SmokeStep::NewTab
@@ -2166,6 +2229,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let result = slint::run_event_loop();
     closing_downloads.borrow_mut().shutdown();
+    if clear_cookies_on_exit.get() {
+        shutdown_cookies.site_data_manager().clear_cookies(None);
+    }
     let hide = preview.hide();
     timer.stop();
     result?;

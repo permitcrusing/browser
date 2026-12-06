@@ -56,6 +56,7 @@ class Origin(http.server.BaseHTTPRequestHandler):
             "/other-profile": "",
             "/same-profile": PROFILE_COOKIE,
             "/after-clear": "",
+            "/after-exit": "",
             "/private-check": "",
             "/restored": "",
             "/ad-check": "",
@@ -251,6 +252,17 @@ def main(exe, openssl):
             browser(exe, http_url + "/after-clear", work, profile="personal", clear_cookies=True)
             check(origin.requests[-1] == ("/after-clear", ""),
                   "Privacy Center cleared persistent cookies from the active profile")
+
+            ephemeral = work / "ROUTE Browser" / "profiles" / "profile-clear-on-exit"
+            ephemeral.mkdir(parents=True)
+            (ephemeral / "clear-cookies-on-exit").touch()
+            browser(exe, http_url + "/seed", work, profile="clear-on-exit")
+            jar = ephemeral / "cookie_jar.json"
+            check(not jar.exists() or "route-profile" not in jar.read_text(encoding="utf-8"),
+                  "cookies were cleared when the profile closed")
+            browser(exe, http_url + "/after-exit", work, profile="clear-on-exit")
+            check(origin.requests[-1] == ("/after-exit", ""),
+                  "auto-clear profile reopened without the previous cookie")
 
             browser(exe, http_url + "/seed", work, private=True)
             browser(exe, http_url + "/private-check", work, private=True)
