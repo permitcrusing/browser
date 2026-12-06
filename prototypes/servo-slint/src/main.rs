@@ -143,6 +143,7 @@ slint::slint! {
         in-out property <string> privacy-message;
         callback set-restore-tabs(bool);
         callback clear-cookies();
+        callback clear-site-cookies();
         callback clear-http-cache();
         in property <[string]> request-rows;
         callback refresh-inspector();
@@ -480,6 +481,10 @@ slint::slint! {
                             text: "Clear HTTP cache";
                             clicked => { root.clear-http-cache(); }
                         }
+                    }
+                    Button {
+                        text: "Clear cookies for this site";
+                        clicked => { root.clear-site-cookies(); }
                     }
                     if root.contact-autofill-available: Button {
                         text: "Contact autofill";
@@ -1713,6 +1718,48 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             connect_contact_autofill(&preview, &tabs, directory);
         }
     }
+    let site_cookie_servo = servo.clone();
+    let site_cookie_tabs = tabs.clone();
+    let site_cookie_window = preview.as_weak();
+    preview.on_clear_site_cookies(move || {
+        let Some(window) = site_cookie_window.upgrade() else {
+            return;
+        };
+        let Some(url) = site_cookie_tabs
+            .borrow()
+            .active()
+            .and_then(|view| view.url())
+        else {
+            return;
+        };
+        let Some(host) = url
+            .host_str()
+            .filter(|_| matches!(url.scheme(), "http" | "https"))
+        else {
+            window.set_privacy_message("Open an HTTP(S) site first.".into());
+            return;
+        };
+        let manager = site_cookie_servo.site_data_manager();
+        let cookies = servo::StorageType::Cookies;
+        let sites: Vec<_> = manager
+            .site_data(cookies)
+            .into_iter()
+            .map(|site| site.name())
+            .filter(|site| {
+                host == site
+                    || host
+                        .strip_suffix(site)
+                        .is_some_and(|prefix| prefix.ends_with('.'))
+            })
+            .collect();
+        if sites.is_empty() {
+            window.set_privacy_message("There are no cookies for this site.".into());
+            return;
+        }
+        let names: Vec<_> = sites.iter().map(String::as_str).collect();
+        manager.clear_site_data(&names, cookies);
+        window.set_privacy_message("Cookies for this site were cleared.".into());
+    });
     let cookies_servo = servo.clone();
     let cookies_window = preview.as_weak();
     preview.on_clear_cookies(move || {
