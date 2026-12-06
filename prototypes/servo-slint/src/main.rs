@@ -1959,6 +1959,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut next_frame = Instant::now();
     let mut redraw_scheduled = false;
     let mut frame_pending = false;
+    let mut presented_viewport = None;
     let mut smoke_step = SmokeStep::Start;
     let mut observed_frame = None;
 
@@ -2071,7 +2072,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             return;
         }
         let now = Instant::now();
-        if now < next_frame {
+        let target = (webview.id(), size);
+        if presented_viewport == Some(target) && now < next_frame {
             if !redraw_scheduled {
                 redraw_scheduled = true;
                 let window = preview.as_weak();
@@ -2085,6 +2087,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         redraw_scheduled = false;
         frame_pending = false;
+        presented_viewport = Some(target);
         next_frame = now + Duration::from_millis(16);
         if !smoke && preview.get_new_tab_page() {
             return;
