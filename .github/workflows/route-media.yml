@@ -29,7 +29,7 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_DEV_INCREMENTAL: "false"
-      CARGO_TARGET_DIR: ${{ github.workspace }}/servo-target
+      CARGO_TARGET_DIR: ${{ github.workspace }}/${{ matrix.os == 'windows-2022' && 'route-release-target' || 'servo-target' }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install 1.100.0 --profile minimal
@@ -81,23 +81,26 @@ jobs:
         with:
           path: |
             ~/.cargo/registry
-            servo-target
-          key: route-media-v1-${{ matrix.os }}-${{ hashFiles('prototypes/servo-slint/Cargo.lock') }}
+            ${{ env.CARGO_TARGET_DIR }}
+          key: route-media-v2-${{ matrix.os }}-${{ hashFiles('prototypes/servo-slint/Cargo.lock') }}
           restore-keys: |
-            route-media-v1-${{ matrix.os }}-
+            route-media-v2-${{ matrix.os }}-
             servo-network-${{ matrix.os }}-
+            route-release-${{ runner.os == 'Windows' && 'windows' || 'linux' }}-v1-
       - name: Build and test the media-enabled browser
         shell: pwsh
         run: |
-          cargo +1.100.0 test --locked --manifest-path prototypes/servo-slint/Cargo.toml --features media -j 4
+          $profile = @()
+          if ($env:RUNNER_OS -eq 'Windows') { $profile = @('--release') }
+          cargo +1.100.0 test @profile --locked --manifest-path prototypes/servo-slint/Cargo.toml --features media -j 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo +1.100.0 build --locked --manifest-path prototypes/servo-slint/Cargo.toml --features media -j 4
+          cargo +1.100.0 build @profile --locked --manifest-path prototypes/servo-slint/Cargo.toml --features media -j 4
       - uses: actions/cache/save@v4
         if: steps.media-cache.outputs.cache-hit != 'true'
         with:
           path: |
             ~/.cargo/registry
-            servo-target
+            ${{ env.CARGO_TARGET_DIR }}
           key: ${{ steps.media-cache.outputs.cache-primary-key }}
       - name: Test HTML audio and video in Servo
         if: runner.os == 'Linux'
@@ -108,16 +111,29 @@ jobs:
           pactl load-module module-null-sink sink_name=route_test
           pactl set-default-sink route_test
           xvfb-run -a python3 prototypes/servo-slint/tests/smoke_media.py servo-target/debug/route-servo-slint-spike
+          ROUTE_PERF_LOG="$PWD/route-frame-timings.txt" xvfb-run -a servo-target/debug/route-servo-slint-spike --smoke
+          grep -E '^readback samples=[1-9][0-9]* ' route-frame-timings.txt
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: ROUTE-Media-Frame-Timings
+          path: route-frame-timings.txt
       - name: Package Windows browser with the GStreamer runtime
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $package = New-Item -ItemType Directory -Force "ROUTE-Browser-Media"
-          foreach ($dir in @('bin', 'lib', 'libexec', 'share')) {
+          $lib = New-Item -ItemType Directory -Force (Join-Path $package.FullName 'lib')
+          Copy-Item -LiteralPath (Join-Path $env:ROUTE_GSTREAMER 'lib/gstreamer-1.0') -Destination $lib.FullName -Recurse
+          $bin = New-Item -ItemType Directory -Force (Join-Path $package.FullName 'bin')
+          Get-ChildItem -LiteralPath (Join-Path $env:ROUTE_GSTREAMER 'bin') -File |
+            Where-Object { $_.Extension -eq '.dll' -or $_.Name -eq 'gst-launch-1.0.exe' } |
+            Copy-Item -Destination $bin.FullName
+          foreach ($dir in @('libexec', 'share')) {
             Copy-Item -LiteralPath (Join-Path $env:ROUTE_GSTREAMER $dir) -Destination $package.FullName -Recurse
           }
           $bin = Join-Path $package.FullName 'bin'
-          Copy-Item -LiteralPath 'servo-target/debug/route-servo-slint-spike.exe' -Destination $bin
+          Copy-Item -LiteralPath 'route-release-target/release/route-servo-slint-spike.exe' -Destination $bin
           $env:GST_PLUGIN_SYSTEM_PATH_1_0 = Join-Path $package.FullName 'lib/gstreamer-1.0'
           $env:GST_PLUGIN_PATH_1_0 = ''
           $env:GST_REGISTRY = Join-Path $env:RUNNER_TEMP 'route-gstreamer-validation.bin'
@@ -128,6 +144,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:
-          name: ROUTE-Browser-Windows-x64-GStreamer
+          name: ROUTE-Browser-Windows-x64-GStreamer-Optimized
           path: ROUTE-Browser-Media/
           if-no-files-found: error

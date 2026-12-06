@@ -7,6 +7,7 @@ mod downloads;
 mod ime;
 mod network_journal;
 mod network_smoke;
+mod performance;
 mod profile;
 mod session;
 mod vault;
@@ -1385,6 +1386,11 @@ fn main() {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let startup = Instant::now();
+    let performance_path = std::env::var_os("ROUTE_PERF_LOG").map(std::path::PathBuf::from);
+    let performance = performance_path
+        .as_ref()
+        .map(|_| Rc::new(RefCell::new(performance::Report::default())));
+    let pump_performance = performance.clone();
     let mut args = std::env::args().skip(1);
     let argument = args.next();
     let mut opts = servo::Opts::default();
@@ -2048,7 +2054,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
+        let started = pump_performance.as_ref().map(|_| Instant::now());
         servo.spin_event_loop();
+        if let (Some(report), Some(started)) = (&pump_performance, started) {
+            report.borrow_mut().engine.observe(started.elapsed());
+        }
         if ready.journal_dirty.get() {
             ready.refresh_inspector(&preview);
         }
@@ -2063,7 +2073,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if !ready.dirty.replace(false) {
             return;
         }
+        let started = pump_performance.as_ref().map(|_| Instant::now());
         webview.paint();
+        if let (Some(report), Some(started)) = (&pump_performance, started) {
+            report.borrow_mut().paint.observe(started.elapsed());
+        }
         if !smoke && preview.get_new_tab_page() {
             return;
         }
@@ -2071,7 +2085,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             DeviceIntPoint::origin(),
             DeviceIntPoint::new(size.width as i32, size.height as i32),
         );
-        if let Some(frame) = context.read_to_image(bounds) {
+        let started = pump_performance.as_ref().map(|_| Instant::now());
+        let frame = context.read_to_image(bounds);
+        if let (Some(report), Some(started)) = (&pump_performance, started) {
+            report.borrow_mut().readback.observe(started.elapsed());
+        }
+        if let Some(frame) = frame {
             if report_startup && !first_frame_reported {
                 first_frame_reported = true;
                 eprintln!(
@@ -2081,11 +2100,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     startup.elapsed().as_millis()
                 );
             }
+            let started = pump_performance.as_ref().map(|_| Instant::now());
             let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
                 frame.as_raw(),
                 frame.width(),
                 frame.height(),
             );
+            if let (Some(report), Some(started)) = (&pump_performance, started) {
+                report.borrow_mut().copy.observe(started.elapsed());
+            }
             if !smoke {
                 preview.set_frame(Image::from_rgba8(buffer));
                 return;
@@ -2414,6 +2437,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         assert!(preview.get_dark());
     }
     let result = slint::run_event_loop();
+    if let (Some(path), Some(report)) = (performance_path, performance) {
+        if let Err(error) = report.borrow().write(&path) {
+            eprintln!("Could not save frame timings: {error}");
+        }
+    }
     closing_downloads.borrow_mut().shutdown();
     if clear_cookies_on_exit.get() {
         shutdown_cookies.site_data_manager().clear_cookies(None);
