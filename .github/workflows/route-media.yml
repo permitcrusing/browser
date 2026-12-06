@@ -1,6 +1,7 @@
 name: ROUTE GStreamer support
 
 on:
+  workflow_dispatch:
   push:
     paths:
       - ".github/workflows/route-media.yml"
@@ -13,18 +14,111 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: route-gstreamer-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  resolve:
-    runs-on: ubuntu-24.04
+  media:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_INCREMENTAL: "false"
+      CARGO_TARGET_DIR: ${{ github.workspace }}/servo-target
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install 1.100.0 --profile minimal
-      - name: Resolve GStreamer dependency lock
+      - name: Install Linux media and rendering dependencies
+        if: runner.os == 'Linux'
         run: |
-          cargo +1.100.0 metadata --manifest-path prototypes/servo-slint/Cargo.toml --features media --format-version 1 >/dev/null
-          git diff -- prototypes/servo-slint/Cargo.lock | gzip -c | base64 -w 0 | sed 's/^/ROUTE_MEDIA_LOCK_DIFF=/'
-          echo
-      - uses: actions/upload-artifact@v4
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang libclang-dev libegl-dev libgl-dev libgl1-mesa-dri libegl-mesa0 \
+            libfontconfig1-dev libfreetype6-dev libglib2.0-dev libharfbuzz-dev \
+            libdbus-1-dev libudev-dev libunwind-dev libwayland-dev libx11-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev \
+            libxkbcommon-x11-0 libxmu-dev xauth xvfb ffmpeg pulseaudio \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            libgstreamer-plugins-bad1.0-dev gstreamer1.0-plugins-base \
+            gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
+            gstreamer1.0-libav gstreamer1.0-pulseaudio
+      - name: Install Windows GStreamer SDK and locate LLVM
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $prefix = Join-Path $env:RUNNER_TEMP "gstreamer-msvc"
+          $installer = Join-Path $env:RUNNER_TEMP "gstreamer-1.28.9.exe"
+          Invoke-WebRequest -Uri "https://gstreamer.freedesktop.org/data/pkg/windows/1.28.9/msvc/gstreamer-1.0-msvc-x86_64-1.28.9.exe" -OutFile $installer
+          $install = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT', '/NORESTART', '/TYPE=devel', ('/DIR="' + $prefix + '"')) -WindowStyle Hidden -Wait -PassThru
+          if ($install.ExitCode) { throw "GStreamer installer exited with $($install.ExitCode)" }
+          $llvm = Join-Path $env:ProgramFiles "LLVM/bin"
+          if (!(Test-Path (Join-Path $llvm "libclang.dll"))) { throw "LLVM libclang.dll is missing" }
+          $pkgConfig = Join-Path $prefix "bin/pkg-config.exe"
+          if (!(Test-Path $pkgConfig)) {
+            choco install pkgconfiglite --no-progress -y
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
+          "ROUTE_GSTREAMER=$prefix" >> $env:GITHUB_ENV
+          "PKG_CONFIG_PATH=$prefix/lib/pkgconfig" >> $env:GITHUB_ENV
+          "$prefix/bin" >> $env:GITHUB_PATH
+      - uses: actions/cache/restore@v4
+        id: media-cache
         with:
-          name: ROUTE-Media-Lock
-          path: prototypes/servo-slint/Cargo.lock
+          path: |
+            ~/.cargo/registry
+            servo-target
+          key: route-media-v1-${{ matrix.os }}-${{ hashFiles('prototypes/servo-slint/Cargo.lock') }}
+          restore-keys: |
+            route-media-v1-${{ matrix.os }}-
+            servo-network-${{ matrix.os }}-
+      - name: Build and test the media-enabled browser
+        shell: pwsh
+        run: |
+          cargo +1.100.0 test --locked --manifest-path prototypes/servo-slint/Cargo.toml --features media -j 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo +1.100.0 build --locked --manifest-path prototypes/servo-slint/Cargo.toml --features media -j 4
+      - uses: actions/cache/save@v4
+        if: steps.media-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            servo-target
+          key: ${{ steps.media-cache.outputs.cache-primary-key }}
+      - name: Test HTML audio and video in Servo
+        if: runner.os == 'Linux'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=route_test
+          pactl set-default-sink route_test
+          xvfb-run -a python3 prototypes/servo-slint/tests/smoke_media.py servo-target/debug/route-servo-slint-spike
+      - name: Package Windows browser with the GStreamer runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $package = New-Item -ItemType Directory -Force "ROUTE-Browser-Media"
+          foreach ($dir in @('bin', 'lib', 'libexec', 'share')) {
+            Copy-Item -LiteralPath (Join-Path $env:ROUTE_GSTREAMER $dir) -Destination $package.FullName -Recurse
+          }
+          $bin = Join-Path $package.FullName 'bin'
+          Copy-Item -LiteralPath 'servo-target/debug/route-servo-slint-spike.exe' -Destination $bin
+          $env:GST_PLUGIN_SYSTEM_PATH_1_0 = Join-Path $package.FullName 'lib/gstreamer-1.0'
+          $env:GST_PLUGIN_PATH_1_0 = ''
+          $env:GST_REGISTRY = Join-Path $env:RUNNER_TEMP 'route-gstreamer-validation.bin'
+          & (Join-Path $bin 'gst-launch-1.0.exe') -q audiotestsrc num-buffers=10 '!' vorbisenc '!' vorbisdec '!' fakesink
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & (Join-Path $bin 'gst-launch-1.0.exe') -q videotestsrc num-buffers=10 '!' vp8enc '!' vp8dec '!' fakesink
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: ROUTE-Browser-Windows-x64-GStreamer
+          path: ROUTE-Browser-Media/
+          if-no-files-found: error
