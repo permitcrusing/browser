@@ -1,0 +1,30 @@
+name: ROUTE GStreamer support
+
+on:
+  push:
+    paths:
+      - ".github/workflows/route-media.yml"
+      - "prototypes/servo-slint/**"
+  pull_request:
+    paths:
+      - ".github/workflows/route-media.yml"
+      - "prototypes/servo-slint/**"
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.100.0 --profile minimal
+      - name: Resolve GStreamer dependency lock
+        run: |
+          cargo +1.100.0 metadata --manifest-path prototypes/servo-slint/Cargo.toml --features media --format-version 1 >/dev/null
+          git diff -- prototypes/servo-slint/Cargo.lock | gzip -c | base64 -w 0 | sed 's/^/ROUTE_MEDIA_LOCK_DIFF=/'
+          echo
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ROUTE-Media-Lock
+          path: prototypes/servo-slint/Cargo.lock
