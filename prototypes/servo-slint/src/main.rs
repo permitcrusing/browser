@@ -1958,6 +1958,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut first_frame_reported = false;
     let mut next_frame = Instant::now();
     let mut redraw_scheduled = false;
+    let mut frame_pending = false;
     let mut smoke_step = SmokeStep::Start;
     let mut observed_frame = None;
 
@@ -2062,7 +2063,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             preview.invoke_navigate(test.input.as_str().into());
             smoke_step = SmokeStep::Network;
         }
-        if !ready.dirty.get() {
+        if ready.dirty.replace(false) {
+            webview.paint();
+            frame_pending = true;
+        }
+        if !frame_pending {
             return;
         }
         let now = Instant::now();
@@ -2079,10 +2084,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             return;
         }
         redraw_scheduled = false;
-        ready.dirty.set(false);
+        frame_pending = false;
         next_frame = now + Duration::from_millis(16);
-
-        webview.paint();
         if !smoke && preview.get_new_tab_page() {
             return;
         }
