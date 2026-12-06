@@ -1,8 +1,7 @@
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    fs::{self, File},
+    io::{self, Read},
     path::Path,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use url::Url;
@@ -55,7 +54,7 @@ impl Session {
             }
             return Ok(None);
         };
-        let data = crate::vault::open(&data, directory)?;
+        let data = crate::vault::open_session(&data, directory)?;
         if data.len() as u64 > MAX_FILE {
             return Err(io::Error::other("Saved session is too large"));
         }
@@ -82,28 +81,13 @@ impl Session {
     }
 
     pub fn save(&self, directory: &Path) -> io::Result<()> {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let temporary = directory.join(format!(".session-{}-{unique}.tmp", std::process::id()));
         let mut data = format!("{HEADER}\n{}\n", self.active);
         for url in &self.tabs {
             data.push_str(url.as_ref().map_or("-", Url::as_str));
             data.push('\n');
         }
-        let encrypted = crate::vault::seal(data.as_bytes(), directory)?;
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
-        let result = file.write_all(&encrypted).and_then(|()| file.sync_all());
-        drop(file);
-        let result = result.and_then(|()| fs::rename(&temporary, directory.join(FILE)));
-        if result.is_err() {
-            let _ = fs::remove_file(temporary);
-        }
-        result
+        let encrypted = crate::vault::seal_session(data.as_bytes(), directory)?;
+        crate::vault::replace_record(&directory.join(FILE), &encrypted)
     }
 
     pub fn clear(directory: &Path) -> io::Result<()> {
@@ -146,6 +130,7 @@ fn saved_url(url: Option<Url>) -> Option<Url> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn restores_tab_order_without_query_or_fragment() {

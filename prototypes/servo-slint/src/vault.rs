@@ -1,4 +1,29 @@
-use std::{io, path::Path};
+use std::{
+    fs::{self, OpenOptions},
+    io::{self, Write},
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+/// Publish a prepared record after all bytes have been written.
+pub fn replace_record(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let temporary = path.with_extension(format!("{}-{unique}.tmp", std::process::id()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)?;
+    let result = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let result = result.and_then(|()| fs::rename(&temporary, path));
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result
+}
 
 #[cfg(windows)]
 const HEADER: &[u8] = b"ROUTE-DPAPI-AEAD-1\0";
@@ -8,15 +33,35 @@ use ring::{
     rand::{SecureRandom, SystemRandom},
 };
 
-pub fn seal(data: &[u8], profile: &Path) -> io::Result<Vec<u8>> {
+pub fn seal_session(data: &[u8], profile: &Path) -> io::Result<Vec<u8>> {
     #[cfg(windows)]
+    return seal(data, &session_scope(profile)?);
+    #[cfg(not(windows))]
+    {
+        let _ = profile;
+        Ok(data.to_vec())
+    }
+}
+
+pub fn open_session(data: &[u8], profile: &Path) -> io::Result<Vec<u8>> {
+    #[cfg(windows)]
+    return open(data, &session_scope(profile)?);
+    #[cfg(not(windows))]
+    {
+        let _ = profile;
+        Ok(data.to_vec())
+    }
+}
+
+#[cfg(windows)]
+fn seal(data: &[u8], scope: &[u8]) -> io::Result<Vec<u8>> {
     {
         let random = SystemRandom::new();
         let mut secret = [0; 32];
         let mut nonce = [0; 12];
         random.fill(&mut secret).map_err(|_| vault_error())?;
         random.fill(&mut nonce).map_err(|_| vault_error())?;
-        let wrapped = dpapi::transform(&secret, &scope(profile)?, true)?;
+        let wrapped = dpapi::transform(&secret, scope, true)?;
         let key =
             LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &secret).map_err(|_| vault_error())?);
         let wrapped_length = u16::try_from(wrapped.len()).map_err(|_| vault_error())?;
@@ -34,15 +79,10 @@ pub fn seal(data: &[u8], profile: &Path) -> io::Result<Vec<u8>> {
         envelope.extend(ciphertext);
         Ok(envelope)
     }
-    #[cfg(not(windows))]
-    {
-        let _ = profile;
-        Ok(data.to_vec())
-    }
 }
 
-pub fn open(data: &[u8], profile: &Path) -> io::Result<Vec<u8>> {
-    #[cfg(windows)]
+#[cfg(windows)]
+fn open(data: &[u8], scope: &[u8]) -> io::Result<Vec<u8>> {
     {
         let rest = data.strip_prefix(HEADER).ok_or_else(vault_error)?;
         let length = rest.get(..2).ok_or_else(vault_error)?;
@@ -58,7 +98,7 @@ pub fn open(data: &[u8], profile: &Path) -> io::Result<Vec<u8>> {
             .ok_or_else(vault_error)?
             .try_into()
             .map_err(|_| vault_error())?;
-        let secret = dpapi::transform(wrapped, &scope(profile)?, false)?;
+        let secret = dpapi::transform(wrapped, scope, false)?;
         let key =
             LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &secret).map_err(|_| vault_error())?);
         let mut ciphertext = data.get(aad_end..).ok_or_else(vault_error)?.to_vec();
@@ -71,11 +111,6 @@ pub fn open(data: &[u8], profile: &Path) -> io::Result<Vec<u8>> {
             .map_err(|_| vault_error())?;
         Ok(clear.to_vec())
     }
-    #[cfg(not(windows))]
-    {
-        let _ = profile;
-        Ok(data.to_vec())
-    }
 }
 
 #[cfg(windows)]
@@ -84,7 +119,7 @@ fn vault_error() -> io::Error {
 }
 
 #[cfg(windows)]
-fn scope(profile: &Path) -> io::Result<Vec<u8>> {
+fn session_scope(profile: &Path) -> io::Result<Vec<u8>> {
     let name = profile
         .file_name()
         .and_then(|name| name.to_str())
@@ -170,11 +205,12 @@ mod tests {
     fn protects_session_data_and_rejects_modified_or_other_profile_ciphertext() {
         let profile = Path::new("profile-personal");
         let data = b"https://example.com/private";
-        let mut encrypted = seal(data, profile).unwrap();
+        let mut encrypted = seal_session(data, profile).unwrap();
         assert!(!encrypted.windows(data.len()).any(|part| part == data));
-        assert_eq!(open(&encrypted, profile).unwrap(), data);
-        assert!(open(&encrypted, Path::new("profile-work")).is_err());
+        assert_eq!(open_session(&encrypted, profile).unwrap(), data);
+        assert!(open_session(&encrypted, Path::new("profile-work")).is_err());
+        assert!(open(&encrypted, b"ROUTE Browser Passwords v1:profile-personal").is_err());
         *encrypted.last_mut().unwrap() ^= 0x80;
-        assert!(open(&encrypted, profile).is_err());
+        assert!(open_session(&encrypted, profile).is_err());
     }
 }
