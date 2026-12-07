@@ -89,6 +89,25 @@ fn contact_scope(profile: &Path) -> io::Result<Vec<u8>> {
 }
 
 #[cfg(windows)]
+fn login_scope(profile: &Path, origin: &str) -> io::Result<Vec<u8>> {
+    let name = profile
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| io::Error::other("Invalid Route Vault profile scope"))?;
+    Ok(format!("ROUTE Browser Login v1:{name}:{origin}").into_bytes())
+}
+
+#[cfg(windows)]
+pub fn seal_login(data: &[u8], profile: &Path, origin: &str) -> io::Result<Vec<u8>> {
+    seal(data, &login_scope(profile, origin)?)
+}
+
+#[cfg(windows)]
+pub fn open_login(data: &[u8], profile: &Path, origin: &str) -> io::Result<Vec<u8>> {
+    open(data, &login_scope(profile, origin)?)
+}
+
+#[cfg(windows)]
 fn seal(data: &[u8], scope: &[u8]) -> io::Result<Vec<u8>> {
     {
         let random = SystemRandom::new();

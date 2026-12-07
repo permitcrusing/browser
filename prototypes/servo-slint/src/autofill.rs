@@ -112,7 +112,7 @@ impl Contact {
     }
 }
 
-fn js_string(value: &str) -> String {
+pub(crate) fn js_string(value: &str) -> String {
     use std::fmt::Write as _;
     let mut quoted = String::from("\"");
     for code in value.encode_utf16() {

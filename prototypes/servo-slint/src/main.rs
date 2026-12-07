@@ -7,6 +7,8 @@ mod downloads;
 mod ime;
 mod network_journal;
 mod network_smoke;
+#[cfg(windows)]
+mod passwords;
 mod performance;
 mod profile;
 mod retention;
@@ -191,6 +193,17 @@ slint::slint! {
         callback open-private();
         in property <bool> persistent-profile;
         in property <bool> restore-tabs;
+        in property <bool> passwords-available;
+        in-out property <bool> passwords-open;
+        in-out property <string> login-name;
+        in-out property <string> login-secret;
+        in property <string> login-message;
+        in property <bool> login-checking;
+        callback login-action(int);
+        callback finish-login-action();
+        changed privacy-open => {
+            if !root.privacy-open { root.login-secret = ""; }
+        }
         in property <bool> contact-autofill-available;
         in-out property <bool> contact-settings-open;
         in-out property <string> contact-name;
@@ -656,6 +669,47 @@ slint::slint! {
                             }
                         }
                     }
+                    if root.passwords-available: Button {
+                        text: "Passwords for this site";
+                        clicked => {
+                            root.passwords-open = !root.passwords-open;
+                            if !root.passwords-open { root.login-secret = ""; }
+                        }
+                    }
+                    if root.passwords-available && root.passwords-open: VerticalLayout {
+                        spacing: 5px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            LineEdit { text <=> root.login-name; placeholder-text: "Username"; }
+                            LineEdit {
+                                text <=> root.login-secret;
+                                placeholder-text: "Password";
+                                input-type: password;
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Button {
+                                text: "Save or replace";
+                                enabled: !root.login-checking;
+                                clicked => { root.login-action(0); }
+                            }
+                            Button {
+                                text: "Fill focused password";
+                                enabled: !root.login-checking;
+                                clicked => { root.login-action(1); }
+                            }
+                            Button {
+                                text: "Delete";
+                                enabled: !root.login-checking;
+                                clicked => { root.login-action(2); }
+                            }
+                        }
+                        if root.login-message != "": Text {
+                            text: root.login-message;
+                            overflow: elide;
+                        }
+                    }
                     if root.contact-autofill-available: Button {
                         text: "Contact autofill";
                         clicked => { root.contact-settings-open = !root.contact-settings-open; }
@@ -1038,6 +1092,8 @@ fn update_address(preview: &Preview, url: Option<&url::Url>) {
         .filter(|url| web_address(url.as_str()).is_some())
         .map_or("", url::Url::as_str);
     preview.set_address(address.into());
+    preview.set_login_name("".into());
+    preview.set_login_secret("".into());
     preview.set_navigation_error("".into());
 }
 
@@ -1549,6 +1605,146 @@ fn connect_site_data(
                 "Cookies and web storage cleared for the selected site.".into(),
             );
         }
+    });
+}
+
+#[cfg(windows)]
+fn connect_passwords(preview: &Preview, tabs: &SharedTabs, profile: &std::path::Path) {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    enum Action {
+        Save(passwords::Credential),
+        Fill,
+        Delete,
+    }
+    let pending = Rc::new(RefCell::new(None::<(WebViewId, String, Action)>));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    preview.set_passwords_available(true);
+    let begin = preview.as_weak();
+    let begin_tabs = tabs.clone();
+    let begin_pending = pending.clone();
+    preview.on_login_action(move |choice| {
+        let Some(window) = begin.upgrade() else {
+            return;
+        };
+        if begin_pending.borrow().is_some() {
+            return;
+        }
+        let view = begin_tabs.borrow().active();
+        let Some((view, url)) = view
+            .and_then(|view| view.url().map(|url| (view, url)))
+            .filter(|(_, url)| url.scheme() == "https")
+        else {
+            window.set_login_message("Open the HTTPS login page first.".into());
+            return;
+        };
+        let Some(hwnd) = window
+            .window()
+            .with_winit_window(|native| {
+                let RawWindowHandle::Win32(handle) = native.window_handle().ok()?.as_raw() else {
+                    return None;
+                };
+                Some(handle.hwnd.get())
+            })
+            .flatten()
+        else {
+            window.set_login_message("Windows verification is unavailable.".into());
+            return;
+        };
+        let action = match choice {
+            0 => {
+                let password = window.get_login_secret().to_string();
+                window.set_login_secret("".into());
+                match passwords::Credential::new(window.get_login_name().to_string(), password) {
+                    Ok(credential) => Action::Save(credential),
+                    Err(error) => {
+                        window.set_login_message(error.to_string().into());
+                        return;
+                    }
+                }
+            }
+            1 => Action::Fill,
+            2 => Action::Delete,
+            _ => return,
+        };
+        *begin_pending.borrow_mut() = Some((view.id(), url.origin().ascii_serialization(), action));
+        window.set_login_checking(true);
+        window.set_login_message("Waiting for Windows confirmation…".into());
+        let reply = window.as_weak();
+        let worker_sender = sender.clone();
+        let worker = std::thread::Builder::new()
+            .name("route-windows-verification".into())
+            .spawn(move || {
+                let result = passwords::verify(hwnd);
+                if worker_sender.send(result).is_ok() {
+                    let _ =
+                        reply.upgrade_in_event_loop(|window| window.invoke_finish_login_action());
+                }
+            });
+        if worker.is_err() {
+            begin_pending.borrow_mut().take();
+            window.set_login_checking(false);
+            window.set_login_message("Could not start Windows verification.".into());
+        }
+    });
+    let directory = profile.to_owned();
+    let finish_tabs = tabs.clone();
+    let finish = preview.as_weak();
+    preview.on_finish_login_action(move || {
+        let Some(window) = finish.upgrade() else {
+            return;
+        };
+        window.set_login_checking(false);
+        let Some((id, origin, action)) = pending.borrow_mut().take() else {
+            return;
+        };
+        let Ok(Some(verification)) = receiver.try_recv() else {
+            window.set_login_message("Windows did not verify your identity.".into());
+            return;
+        };
+        let view = finish_tabs.borrow().active().filter(|view| {
+            view.id() == id
+                && view
+                    .url()
+                    .is_some_and(|url| url.origin().ascii_serialization() == origin)
+        });
+        let Some(view) = view else {
+            window
+                .set_login_message("The active site changed. Try again on the login page.".into());
+            return;
+        };
+        let result = match action {
+            Action::Save(credential) => credential
+                .save(&directory, &origin, &verification)
+                .map(|()| "Login saved in Route Vault."),
+            Action::Delete => passwords::Credential::remove(&directory, &origin, &verification)
+                .map(|()| "Saved login removed."),
+            Action::Fill => match passwords::Credential::load(&directory, &origin, &verification) {
+                Ok(credential) => {
+                    let reply = window.as_weak();
+                    view.evaluate_javascript(credential.fill_script(&origin), move |result| {
+                        if let Some(window) = reply.upgrade() {
+                            let message =
+                                if matches!(result, Ok(embedder_traits::JSValue::Boolean(true))) {
+                                    "Login filled. Review the form before submitting."
+                                } else {
+                                    "Focus an empty login password field on this HTTPS page."
+                                };
+                            window.set_login_message(message.into());
+                        }
+                    });
+                    return;
+                }
+                Err(error) => Err(error),
+            },
+        };
+        window.set_login_message(match result {
+            Ok(message) => message.into(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                "No saved login for this site.".into()
+            }
+            Err(error) => error.to_string().into(),
+        });
     });
 }
 
@@ -2180,6 +2376,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if cfg!(windows) {
         if let Some(directory) = profile_directory.as_deref() {
             connect_contact_autofill(&preview, &tabs, directory);
+            #[cfg(windows)]
+            connect_passwords(&preview, &tabs, directory);
         }
     }
     connect_site_data(
