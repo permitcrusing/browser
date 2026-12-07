@@ -206,8 +206,15 @@ slint::slint! {
         callback set-restore-tabs(bool);
         callback clear-cookies();
         callback clear-site-cookies();
+        callback clear-site-storage();
+        callback refresh-site-data();
+        callback remove-site-data(string);
+        in-out property <bool> site-data-open;
+        in property <[string]> site-data-rows;
         callback clear-http-cache();
         in property <[string]> request-rows;
+        in-out property <bool> blocked-requests-only;
+        changed blocked-requests-only => { root.refresh-inspector(); }
         callback refresh-inspector();
         callback clear-inspector();
         changed inspector-open => { root.refresh-inspector(); }
@@ -589,6 +596,46 @@ slint::slint! {
                         text: "Clear cookies for this site";
                         clicked => { root.clear-site-cookies(); }
                     }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Button {
+                            text: "Clear current site storage";
+                            clicked => { root.clear-site-storage(); }
+                        }
+                        Button {
+                            text: root.site-data-open ? "Hide stored sites" : "Show stored sites";
+                            clicked => {
+                                root.site-data-open = !root.site-data-open;
+                                if root.site-data-open { root.refresh-site-data(); }
+                            }
+                        }
+                    }
+                    if root.site-data-open: ScrollView {
+                        height: 110px;
+                        horizontal-scrollbar-policy: always-off;
+                        viewport-height: max(self.visible-height, root.site-data-rows.length * 31px);
+                        if root.site-data-rows.length == 0: Text {
+                            text: "No cookies or web storage found.";
+                            height: 28px;
+                            vertical-alignment: center;
+                        }
+                        for site[index] in root.site-data-rows: HorizontalLayout {
+                            y: index * 31px;
+                            height: 30px;
+                            width: parent.width;
+                            spacing: 6px;
+                            Text {
+                                text: site;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+                            Button {
+                                text: "Clear site data";
+                                clicked => { root.remove-site-data(site); }
+                            }
+                        }
+                    }
                     if root.contact-autofill-available: Button {
                         text: "Contact autofill";
                         clicked => { root.contact-settings-open = !root.contact-settings-open; }
@@ -636,6 +683,10 @@ slint::slint! {
                             font-weight: 600;
                             vertical-alignment: center;
                             horizontal-stretch: 1;
+                        }
+                        CheckBox {
+                            text: "Blocked only";
+                            checked <=> root.blocked-requests-only;
                         }
                         Button {
                             text: "Clear";
@@ -1064,6 +1115,7 @@ impl FrameReady {
             .get()
             .into_iter()
             .flat_map(|tab| journal.entries(tab))
+            .filter(|entry| !preview.get_blocked_requests_only() || entry.ends_with(" · Blocked"))
             .map(SharedString::from)
             .collect();
         preview.set_request_rows(ModelRc::new(VecModel::from(entries)));
@@ -1315,6 +1367,105 @@ fn servo_key(text: &str) -> Option<Key> {
                 .all(|c| !c.is_control() && !('\u{e000}'..='\u{f8ff}').contains(&c)))
         .then(|| Key::Character(text.into()))
     })
+}
+
+fn all_site_data() -> servo::StorageType {
+    servo::StorageType::Cookies | servo::StorageType::Local | servo::StorageType::Session
+}
+
+fn refresh_site_data(window: &Preview, servo: &servo::Servo) {
+    let sites: Vec<SharedString> = servo
+        .site_data_manager()
+        .site_data(all_site_data())
+        .into_iter()
+        .map(|site| site.name().into())
+        .collect();
+    window.set_site_data_rows(ModelRc::new(VecModel::from(sites)));
+}
+
+fn clear_active_site(
+    window: &Preview,
+    tabs: &SharedTabs,
+    servo: &servo::Servo,
+    storage: servo::StorageType,
+) {
+    let url = tabs.borrow().active().and_then(|view| view.url());
+    let Some(url) = url.filter(|url| matches!(url.scheme(), "http" | "https")) else {
+        window.set_privacy_message("Open an HTTP(S) site first.".into());
+        return;
+    };
+    let Some(host) = url.host() else { return };
+    let host = match host {
+        url::Host::Domain(host) => host.trim_end_matches('.').to_owned(),
+        url::Host::Ipv4(ip) => ip.to_string(),
+        url::Host::Ipv6(ip) => ip.to_string(),
+    };
+    let manager = servo.site_data_manager();
+    let sites: Vec<_> = manager
+        .site_data(storage)
+        .into_iter()
+        .map(|site| site.name())
+        .filter(|site| {
+            host == *site
+                || host
+                    .strip_suffix(site)
+                    .is_some_and(|prefix| prefix.ends_with('.'))
+        })
+        .collect();
+    if sites.is_empty() {
+        window.set_privacy_message("There are no matching records for this site.".into());
+        return;
+    }
+    let names: Vec<_> = sites.iter().map(String::as_str).collect();
+    manager.clear_site_data(&names, storage);
+    window.set_privacy_message("Selected data for this site was cleared.".into());
+    if window.get_site_data_open() {
+        refresh_site_data(window, servo);
+    }
+}
+
+fn connect_site_data(preview: &Preview, tabs: &SharedTabs, servo: &servo::Servo) {
+    let engine = servo.clone();
+    let active = tabs.clone();
+    let window = preview.as_weak();
+    preview.on_clear_site_cookies(move || {
+        if let Some(window) = window.upgrade() {
+            clear_active_site(&window, &active, &engine, servo::StorageType::Cookies);
+        }
+    });
+    let engine = servo.clone();
+    let active = tabs.clone();
+    let window = preview.as_weak();
+    preview.on_clear_site_storage(move || {
+        if let Some(window) = window.upgrade() {
+            clear_active_site(
+                &window,
+                &active,
+                &engine,
+                servo::StorageType::Local | servo::StorageType::Session,
+            );
+        }
+    });
+    let engine = servo.clone();
+    let window = preview.as_weak();
+    preview.on_refresh_site_data(move || {
+        if let Some(window) = window.upgrade() {
+            refresh_site_data(&window, &engine);
+        }
+    });
+    let engine = servo.clone();
+    let window = preview.as_weak();
+    preview.on_remove_site_data(move |site| {
+        if let Some(window) = window.upgrade() {
+            engine
+                .site_data_manager()
+                .clear_site_data(&[site.as_str()], all_site_data());
+            refresh_site_data(&window, &engine);
+            window.set_privacy_message(
+                "Cookies and web storage cleared for the selected site.".into(),
+            );
+        }
+    });
 }
 
 fn connect_contact_autofill(preview: &Preview, tabs: &SharedTabs, profile: &std::path::Path) {
@@ -1937,48 +2088,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             connect_contact_autofill(&preview, &tabs, directory);
         }
     }
-    let site_cookie_servo = servo.clone();
-    let site_cookie_tabs = tabs.clone();
-    let site_cookie_window = preview.as_weak();
-    preview.on_clear_site_cookies(move || {
-        let Some(window) = site_cookie_window.upgrade() else {
-            return;
-        };
-        let Some(url) = site_cookie_tabs
-            .borrow()
-            .active()
-            .and_then(|view| view.url())
-        else {
-            return;
-        };
-        let Some(host) = url
-            .host_str()
-            .filter(|_| matches!(url.scheme(), "http" | "https"))
-        else {
-            window.set_privacy_message("Open an HTTP(S) site first.".into());
-            return;
-        };
-        let manager = site_cookie_servo.site_data_manager();
-        let cookies = servo::StorageType::Cookies;
-        let sites: Vec<_> = manager
-            .site_data(cookies)
-            .into_iter()
-            .map(|site| site.name())
-            .filter(|site| {
-                host == site
-                    || host
-                        .strip_suffix(site)
-                        .is_some_and(|prefix| prefix.ends_with('.'))
-            })
-            .collect();
-        if sites.is_empty() {
-            window.set_privacy_message("There are no cookies for this site.".into());
-            return;
-        }
-        let names: Vec<_> = sites.iter().map(String::as_str).collect();
-        manager.clear_site_data(&names, cookies);
-        window.set_privacy_message("Cookies for this site were cleared.".into());
-    });
+    connect_site_data(&preview, &tabs, &servo);
     let cookies_servo = servo.clone();
     let cookies_window = preview.as_weak();
     preview.on_clear_cookies(move || {
@@ -2171,6 +2281,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         network_smoke.is_some() && std::env::var("ROUTE_SMOKE_DOWNLOAD").as_deref() == Ok("1");
     let report_startup = smoke && std::env::var("ROUTE_BENCH_STARTUP").as_deref() == Ok("1");
     let mut first_frame_reported = false;
+    let clear_site_smoke =
+        network_smoke.is_some() && std::env::var("ROUTE_SMOKE_CLEAR_SITE").as_deref() == Ok("1");
     let mut smoke_step = SmokeStep::Start;
     let mut observed_frame = None;
 
@@ -2398,6 +2510,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     let received_marker = pixel == Some([0, 128, 0, 255]);
                     if received_marker == test.expect_failure {
                         return;
+                    }
+                    if clear_site_smoke {
+                        preview.invoke_refresh_site_data();
+                        assert!(
+                            preview
+                                .get_site_data_rows()
+                                .iter()
+                                .any(|name| name == "127.0.0.1")
+                        );
+                        preview.invoke_clear_site_cookies();
+                        preview.invoke_clear_site_storage();
                     }
                     SmokeStep::Complete
                 }

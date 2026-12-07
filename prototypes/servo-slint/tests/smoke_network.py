@@ -56,6 +56,8 @@ class Origin(http.server.BaseHTTPRequestHandler):
             "/other-profile": "",
             "/same-profile": PROFILE_COOKIE,
             "/after-clear": "",
+            "/site-data-clear": PROFILE_COOKIE,
+            "/site-data-check": "",
             "/after-exit": "",
             "/private-check": "",
             "/restored": "",
@@ -71,7 +73,19 @@ class Origin(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         body = GREEN
         content_type = "text/html"
-        if path == "/ad-check":
+        if path == "/site-data-clear":
+            body = b"""<!doctype html><body style="background:navy">
+<script>
+localStorage.setItem("route-site-test", "1");
+sessionStorage.setItem("route-site-test", "1");
+document.body.style.background = "green";
+</script>"""
+        elif path == "/site-data-check":
+            body = b"""<!doctype html><body style="background:navy">
+<script>
+if (!localStorage.getItem("route-site-test")) document.body.style.background = "green";
+</script>"""
+        elif path == "/ad-check":
             body = b"""<!doctype html><body style="background:navy">
 <script>
 let failed = 0;
@@ -184,9 +198,9 @@ def certificates(work, openssl):
     )
 
 
-def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False, session=None, clear_cookies=False, private=False, download=False, cancel_download=False, close_download=False, appearance=None, event_driven=False):
+def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False, session=None, clear_cookies=False, private=False, download=False, cancel_download=False, close_download=False, appearance=None, event_driven=False, clear_site=False):
     env = os.environ.copy()
-    for key in ("ROUTE_SMOKE_CA", "ROUTE_SMOKE_PROXY", "ROUTE_SMOKE_PROFILE", "ROUTE_SMOKE_SESSION", "ROUTE_SMOKE_CLEAR_COOKIES", "ROUTE_SMOKE_PRIVATE", "ROUTE_SMOKE_DOWNLOAD", "ROUTE_SMOKE_APPEARANCE", "ROUTE_SMOKE_EVENT_DRIVEN"):
+    for key in ("ROUTE_SMOKE_CA", "ROUTE_SMOKE_PROXY", "ROUTE_SMOKE_PROFILE", "ROUTE_SMOKE_SESSION", "ROUTE_SMOKE_CLEAR_COOKIES", "ROUTE_SMOKE_PRIVATE", "ROUTE_SMOKE_DOWNLOAD", "ROUTE_SMOKE_APPEARANCE", "ROUTE_SMOKE_EVENT_DRIVEN", "ROUTE_SMOKE_CLEAR_SITE"):
         env.pop(key, None)
     env["LOCALAPPDATA"] = env["XDG_DATA_HOME"] = str(work)
     if ca is not None:
@@ -215,6 +229,9 @@ def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False, se
 
     if event_driven:
         env["ROUTE_SMOKE_EVENT_DRIVEN"] = "1"
+
+    if clear_site:
+        env["ROUTE_SMOKE_CLEAR_SITE"] = "1"
 
     mode = "--smoke-network-failure" if fail else "--smoke-network"
     subprocess.run([exe, mode, url], env=env, check=True, timeout=45)
@@ -252,6 +269,12 @@ def main(exe, openssl):
             browser(exe, http_url + "/after-clear", work, profile="personal", clear_cookies=True)
             check(origin.requests[-1] == ("/after-clear", ""),
                   "Privacy Center cleared persistent cookies from the active profile")
+
+            browser(exe, http_url + "/seed", work, profile="site-data")
+            browser(exe, http_url + "/site-data-clear", work, profile="site-data", clear_site=True)
+            browser(exe, http_url + "/site-data-check", work, profile="site-data")
+            check(origin.requests[-2:] == [("/site-data-clear", PROFILE_COOKIE), ("/site-data-check", "")],
+                  "Privacy Center cleared the active site's cookies and local storage")
 
             ephemeral = work / "ROUTE Browser" / "profiles" / "profile-clear-on-exit"
             ephemeral.mkdir(parents=True)
