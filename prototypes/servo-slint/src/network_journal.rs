@@ -23,6 +23,25 @@ impl NetworkJournal {
         }
     }
 
+    pub fn record_download(&mut self, tab: WebViewId, update: &crate::downloads::Update) {
+        let details = &update.details;
+        let status = details
+            .status
+            .map_or_else(|| "No HTTP response".into(), |code| format!("HTTP {code}"));
+        let redirects = if details.redirects == 0 {
+            String::new()
+        } else {
+            format!(" · Redirects {}", details.redirects)
+        };
+        let row = format!(
+            "GET  {}  · Download · {status} · {} ms · {}{redirects}",
+            details.origin,
+            details.elapsed.as_millis(),
+            update.result.journal_label()
+        );
+        push_entry(self.0.entry(tab).or_default(), row);
+    }
+
     pub fn entries(&self, tab: WebViewId) -> impl Iterator<Item = &str> {
         self.0.get(&tab).into_iter().flatten().map(String::as_str)
     }

@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, Sender},
     thread::JoinHandle,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use http_body_util::{BodyExt, Empty};
@@ -25,6 +25,24 @@ pub enum ResultState {
 pub struct Update {
     pub id: u64,
     pub result: ResultState,
+    pub details: DownloadDetails,
+}
+
+pub struct DownloadDetails {
+    pub origin: String,
+    pub status: Option<u16>,
+    pub elapsed: Duration,
+    pub redirects: u8,
+}
+
+impl ResultState {
+    pub fn journal_label(&self) -> &'static str {
+        match self {
+            Self::Saved(_) => "Saved",
+            Self::Canceled => "Canceled",
+            Self::Failed(_) => "Failed",
+        }
+    }
 }
 
 struct Transfer {
@@ -71,8 +89,23 @@ impl Downloads {
         let worker = std::thread::Builder::new()
             .name("route-download".into())
             .spawn(move || {
-                let result = download(url, &directory, &kind, canceled);
-                if sender.send(Update { id, result }).is_ok() {
+                let start = Instant::now();
+                let mut details = DownloadDetails {
+                    origin: url.origin().ascii_serialization(),
+                    status: None,
+                    elapsed: Duration::ZERO,
+                    redirects: 0,
+                };
+                let result = download(url, &directory, &kind, canceled, &mut details);
+                details.elapsed = start.elapsed();
+                if sender
+                    .send(Update {
+                        id,
+                        result,
+                        details,
+                    })
+                    .is_ok()
+                {
                     wake();
                 }
             })?;
@@ -215,6 +248,7 @@ fn download(
     directory: &Path,
     name: &str,
     canceled: oneshot::Receiver<()>,
+    details: &mut DownloadDetails,
 ) -> ResultState {
     let Ok(executor) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -226,7 +260,7 @@ fn download(
         tokio::select! {
             biased;
             _ = canceled => ResultState::Canceled,
-            response = tokio::time::timeout(Duration::from_secs(120), transfer(url, directory, name)) => {
+            response = tokio::time::timeout(Duration::from_secs(120), transfer(url, directory, name, details)) => {
                 match response {
                     Ok(Ok(path)) => ResultState::Saved(path),
                     Ok(Err(message)) => ResultState::Failed(message),
@@ -237,11 +271,18 @@ fn download(
     })
 }
 
-async fn transfer(mut url: Url, directory: &Path, name: &str) -> Result<PathBuf, String> {
+async fn transfer(
+    mut url: Url,
+    directory: &Path,
+    name: &str,
+    details: &mut DownloadDetails,
+) -> Result<PathBuf, String> {
     let tls = create_tls_config(CACertificates::Default, false, Default::default());
     let client = create_http_client(tls);
     for _ in 0..=8 {
         url.set_fragment(None);
+        details.origin = url.origin().ascii_serialization();
+        details.status = None;
         let body = Empty::<Bytes>::new()
             .map_err(|never| match never {})
             .boxed();
@@ -252,6 +293,7 @@ async fn transfer(mut url: Url, directory: &Path, name: &str) -> Result<PathBuf,
             .request(request)
             .await
             .map_err(|_| "Could not connect to the download server".to_owned())?;
+        details.status = Some(response.status().as_u16());
         if matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
             let target = response
                 .headers()
@@ -263,6 +305,7 @@ async fn transfer(mut url: Url, directory: &Path, name: &str) -> Result<PathBuf,
             if url.scheme() == "https" && target.scheme() != "https" {
                 return Err("The download redirects from HTTPS to HTTP".into());
             }
+            details.redirects += 1;
             url = target;
             continue;
         }

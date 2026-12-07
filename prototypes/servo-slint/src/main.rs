@@ -2322,6 +2322,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let download_window = preview.as_weak();
     let cancel_downloads = downloads.clone();
     preview.on_cancel_downloads(move || cancel_downloads.borrow_mut().cancel_all());
+    let download_tabs = Rc::new(RefCell::new(HashMap::new()));
+    let start_download_tabs = download_tabs.clone();
+    let originating_tabs = tabs.clone();
     let start_downloads = downloads.clone();
     let start_rows = download_rows.clone();
     let download_wake = wake.clone();
@@ -2341,6 +2344,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .start(url, directory.clone(), move || wake.wake())
         {
             Ok((id, name)) => {
+                if let Some(view) = originating_tabs.borrow().active() {
+                    start_download_tabs.borrow_mut().insert(id, view.id());
+                }
                 if start_rows.row_count() == 100 {
                     start_rows.remove(0);
                 }
@@ -2575,6 +2581,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         network_smoke.is_some() && std::env::var("ROUTE_SMOKE_DOWNLOAD").as_deref() == Ok("close");
     let smoke_cancel_download =
         network_smoke.is_some() && std::env::var("ROUTE_SMOKE_DOWNLOAD").as_deref() == Ok("cancel");
+    let expected_download_status = network_smoke
+        .as_ref()
+        .and_then(|_| std::env::var("ROUTE_SMOKE_DOWNLOAD_STATUS").ok());
     let smoke_download =
         network_smoke.is_some() && std::env::var("ROUTE_SMOKE_DOWNLOAD").as_deref() == Ok("1");
     let report_startup = smoke && std::env::var("ROUTE_BENCH_STARTUP").as_deref() == Ok("1");
@@ -2621,6 +2630,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             preview.invoke_cancel_downloads();
         }
         for update in downloads.borrow_mut().updates() {
+            if let Some(id) = download_tabs.borrow_mut().remove(&update.id) {
+                if tabs.borrow().views.iter().any(|view| view.id() == id) {
+                    ready.journal.borrow_mut().record_download(id, &update);
+                    ready.refresh_inspector(&preview);
+                }
+            }
             let canceled = matches!(update.result, downloads::ResultState::Canceled);
             let id = update.id;
             let prefix = format!("#{id} ");
@@ -2639,6 +2654,27 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             preview.set_download_message(label.into());
             if matches!(smoke_step, SmokeStep::Download) {
+                if let Some(status) = &expected_download_status {
+                    preview.set_inspector_open(true);
+                    let record = format!(" · Download · HTTP {status} · ");
+                    let row = preview
+                        .get_request_rows()
+                        .row_data(0)
+                        .expect("download inspector row");
+                    let elapsed = row
+                        .as_str()
+                        .split_once(&record)
+                        .and_then(|(_, rest)| rest.split_once(" ms · "))
+                        .and_then(|(elapsed, _)| elapsed.parse::<u128>().ok());
+                    assert!(
+                        elapsed.is_some(),
+                        "download inspector did not record status and elapsed time"
+                    );
+                    assert!(
+                        !row.contains("private="),
+                        "download query appeared in inspector"
+                    );
+                }
                 let expected = if smoke_cancel_download {
                     canceled
                 } else {
