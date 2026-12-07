@@ -2656,6 +2656,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if matches!(smoke_step, SmokeStep::Download) {
                 if let Some(status) = &expected_download_status {
                     preview.set_inspector_open(true);
+                    ready.refresh_inspector(&preview);
                     let record = format!(" · Download · HTTP {status} · ");
                     let row = preview
                         .get_request_rows()
