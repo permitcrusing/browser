@@ -5,27 +5,55 @@ use url::Url;
 
 const LIMIT: usize = 100;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Other,
+    HttpError,
+    NoResponse,
+    Redirect,
+    Blocked,
+}
+
+impl Outcome {
+    fn from_status(status: Option<u16>) -> Self {
+        match status {
+            None => Self::NoResponse,
+            Some(400..=599) => Self::HttpError,
+            Some(301 | 302 | 303 | 307 | 308) => Self::Redirect,
+            Some(_) => Self::Other,
+        }
+    }
+
+    pub fn from_filter(index: i32) -> Option<Self> {
+        match index {
+            1 => Some(Self::HttpError),
+            2 => Some(Self::NoResponse),
+            3 => Some(Self::Redirect),
+            4 => Some(Self::Blocked),
+            _ => None,
+        }
+    }
+}
+
+struct Entry {
+    label: String,
+    outcome: Outcome,
+}
+
 #[derive(Default)]
-pub struct NetworkJournal(HashMap<WebViewId, VecDeque<String>>);
+pub struct NetworkJournal(HashMap<WebViewId, VecDeque<Entry>>);
 
 impl NetworkJournal {
-    pub fn record(
-        &mut self,
-        tab: WebViewId,
-        method: &str,
-        url: &Url,
-        page: bool,
-        redirect: bool,
-        blocked: bool,
-    ) {
-        if let Some(entry) = request_entry(method, url, page, redirect, blocked) {
-            push_entry(self.0.entry(tab).or_default(), entry);
+    pub fn record_blocked(&mut self, tab: WebViewId, method: &str, url: &Url) {
+        if let Some(label) = blocked_label(method, url) {
+            self.push(tab, label, Outcome::Blocked);
         }
     }
 
     pub fn record_fetch(&mut self, fetch: net::route_observer::CompletedFetch) {
         let kind = if fetch.page { "Page" } else { "Resource" };
-        let redirect = if matches!(fetch.status, Some(301 | 302 | 303 | 307 | 308)) {
+        let outcome = Outcome::from_status(fetch.status);
+        let redirect = if outcome == Outcome::Redirect {
             " · Redirect"
         } else {
             ""
@@ -39,7 +67,7 @@ impl NetworkJournal {
             fetch.origin,
             fetch.elapsed.as_millis()
         );
-        push_entry(self.0.entry(fetch.tab).or_default(), row);
+        self.push(fetch.tab, row, outcome);
     }
 
     pub fn record_download(&mut self, tab: WebViewId, update: &crate::downloads::Update) {
@@ -58,11 +86,24 @@ impl NetworkJournal {
             details.elapsed.as_millis(),
             update.result.journal_label()
         );
-        push_entry(self.0.entry(tab).or_default(), row);
+        self.push(tab, row, Outcome::from_status(details.status));
     }
 
-    pub fn entries(&self, tab: WebViewId) -> impl Iterator<Item = &str> {
-        self.0.get(&tab).into_iter().flatten().map(String::as_str)
+    fn push(&mut self, tab: WebViewId, label: String, outcome: Outcome) {
+        push_entry(self.0.entry(tab).or_default(), Entry { label, outcome });
+    }
+
+    pub fn has_entries(&self, tab: WebViewId) -> bool {
+        self.0.get(&tab).is_some_and(|entries| !entries.is_empty())
+    }
+
+    pub fn entries(&self, tab: WebViewId, outcome: Option<Outcome>) -> impl Iterator<Item = &str> {
+        self.0
+            .get(&tab)
+            .into_iter()
+            .flatten()
+            .filter(move |entry| outcome.is_none_or(|outcome| entry.outcome == outcome))
+            .map(|entry| entry.label.as_str())
     }
 
     pub fn clear(&mut self, tab: WebViewId) {
@@ -70,32 +111,20 @@ impl NetworkJournal {
     }
 }
 
-fn push_entry(entries: &mut VecDeque<String>, entry: String) {
+fn push_entry<T>(entries: &mut VecDeque<T>, entry: T) {
     if entries.len() == LIMIT {
         entries.pop_back();
     }
     entries.push_front(entry);
 }
 
-fn request_entry(
-    method: &str,
-    url: &Url,
-    page: bool,
-    redirect: bool,
-    blocked: bool,
-) -> Option<String> {
+fn blocked_label(method: &str, url: &Url) -> Option<String> {
     if !matches!(url.scheme(), "http" | "https") {
         return None;
     }
-    let kind = match (page, redirect, blocked) {
-        (_, _, true) => "Blocked",
-        (_, true, false) => "Redirect",
-        (true, false, false) => "Page",
-        (false, false, false) => "Resource",
-    };
     let method: String = method.chars().take(16).collect();
     Some(format!(
-        "{method}  {}  · {kind}",
+        "{method}  {}  · Blocked",
         url.origin().ascii_serialization()
     ))
 }
@@ -109,11 +138,20 @@ mod tests {
         let url = Url::parse("https://name:secret@example.com:8443/private?token=value#fragment")
             .unwrap();
         assert_eq!(
-            request_entry("GET", &url, true, false, false).as_deref(),
-            Some("GET  https://example.com:8443  · Page")
+            blocked_label("GET", &url).as_deref(),
+            Some("GET  https://example.com:8443  · Blocked")
         );
         let data = Url::parse("data:text/html,private").unwrap();
-        assert!(request_entry("GET", &data, true, false, false).is_none());
+        assert!(blocked_label("GET", &data).is_none());
+    }
+
+    #[test]
+    fn distinguishes_response_categories() {
+        assert!(Outcome::from_status(Some(404)) == Outcome::HttpError);
+        assert!(Outcome::from_status(Some(503)) == Outcome::HttpError);
+        assert!(Outcome::from_status(Some(302)) == Outcome::Redirect);
+        assert!(Outcome::from_status(Some(304)) == Outcome::Other);
+        assert!(Outcome::from_status(None) == Outcome::NoResponse);
     }
 
     #[test]

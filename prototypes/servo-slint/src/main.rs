@@ -245,8 +245,9 @@ slint::slint! {
         callback toggle-site-retention(string);
         callback clear-http-cache();
         in property <[string]> request-rows;
-        in-out property <bool> blocked-requests-only;
-        changed blocked-requests-only => { root.refresh-inspector(); }
+        in property <bool> inspector-has-entries;
+        in-out property <int> inspector-filter;
+        changed inspector-filter => { root.refresh-inspector(); }
         callback refresh-inspector();
         callback clear-inspector();
         changed inspector-open => { root.refresh-inspector(); }
@@ -800,18 +801,18 @@ slint::slint! {
                             vertical-alignment: center;
                             horizontal-stretch: 1;
                         }
-                        CheckBox {
-                            text: "Blocked only";
-                            checked <=> root.blocked-requests-only;
+                        ComboBox {
+                            model: ["All requests", "HTTP errors", "No response", "Redirects", "Blocked"];
+                            current-index <=> root.inspector-filter;
                         }
                         Button {
                             text: "Clear";
-                            enabled: root.request-rows.length > 0;
+                            enabled: root.inspector-has-entries;
                             clicked => { root.clear-inspector(); }
                         }
                     }
                     if root.request-rows.length == 0: Text {
-                        text: "Requests appear as this tab loads.";
+                        text: root.inspector-has-entries ? "No requests match this filter." : "Requests appear as this tab loads.";
                         vertical-stretch: 1;
                     }
                     if root.request-rows.length > 0: ScrollView {
@@ -1243,12 +1244,17 @@ impl FrameReady {
             return;
         }
         let journal = self.journal.borrow();
+        let outcome = network_journal::Outcome::from_filter(preview.get_inspector_filter());
+        preview.set_inspector_has_entries(
+            self.active
+                .get()
+                .is_some_and(|tab| journal.has_entries(tab)),
+        );
         let entries: Vec<SharedString> = self
             .active
             .get()
             .into_iter()
-            .flat_map(|tab| journal.entries(tab))
-            .filter(|entry| !preview.get_blocked_requests_only() || entry.ends_with(" · Blocked"))
+            .flat_map(|tab| journal.entries(tab, outcome))
             .map(SharedString::from)
             .collect();
         preview.set_request_rows(ModelRc::new(VecModel::from(entries)));
@@ -1378,13 +1384,10 @@ impl WebViewDelegate for FrameReady {
                 .upgrade()
                 .is_some_and(|preview| preview.get_inspector_open())
         {
-            self.journal.borrow_mut().record(
+            self.journal.borrow_mut().record_blocked(
                 view.id(),
                 request.method.as_str(),
                 request.url.as_url(),
-                request.is_for_main_frame,
-                request.is_redirect,
-                blocked,
             );
             self.journal_dirty.set(true);
         }
@@ -3005,6 +3008,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             }
                         }
                         assert!(!rows.iter().any(|row| row.contains("private=token")));
+                        for (index, count) in [(1, 1), (2, 0), (3, 2), (4, 0)] {
+                            preview.set_inspector_filter(index);
+                            preview.invoke_refresh_inspector();
+                            assert_eq!(preview.get_request_rows().row_count(), count);
+                            assert!(preview.get_inspector_has_entries());
+                        }
+                        preview.set_inspector_filter(0);
+                        preview.invoke_refresh_inspector();
                     }
                     let received_marker = pixel == Some([0, 128, 0, 255]);
                     if received_marker == test.expect_failure {

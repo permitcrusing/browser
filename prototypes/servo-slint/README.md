@@ -135,3 +135,5 @@ CI отдельно проверяет прямое воспроизведени
 Этот путь использует отдельную область AES-256-GCM и DPAPI для каждого профиля. Куки остаются доступны движку во время работы, а прошлые копии старого JSON и другие хранилища сайтов этим переносом не защищаются. Linux и macOS пока используют стандартное хранилище Servo.
 
 While Network Inspector is open, it shows completed HTTP(S) fetches for the selected tab. Each entry contains an origin, a status (if available) and elapsed time through completion. Cached responses can appear here. Redirect responses appear as separate rows. For an automatically followed resource redirect, the final fetch duration includes the redirect chain. Requests without a tab are outside this view. The journal stores no paths or query strings.
+
+The inspector filter can show HTTP errors (4xx and 5xx), requests without an HTTP response, redirect responses, or blocked requests. Clear removes the selected tab's entire journal.
