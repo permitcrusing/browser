@@ -60,6 +60,7 @@ class Origin(http.server.BaseHTTPRequestHandler):
             "/site-data-check": "",
             "/after-exit": "",
             "/private-check": "",
+            "/permissions-check": "",
             "/restored": "",
             "/ad-check": "",
             "/blocked.js": "",
@@ -73,7 +74,17 @@ class Origin(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         body = GREEN
         content_type = "text/html"
-        if path == "/site-data-clear":
+        if path == "/permissions-check":
+            body = b"""<!doctype html><body style="background:navy">
+<script>
+addEventListener("load", () => {
+    navigator.geolocation.getCurrentPosition(
+        () => document.body.style.background = "red",
+        error => { if (error.code === 1) document.body.style.background = "green"; },
+    );
+});
+</script>"""
+        elif path == "/site-data-clear":
             body = b"""<!doctype html><body style="background:navy">
 <script>
 localStorage.setItem("route-site-test", "1");
@@ -198,9 +209,9 @@ def certificates(work, openssl):
     )
 
 
-def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False, session=None, clear_cookies=False, private=False, download=False, cancel_download=False, close_download=False, appearance=None, event_driven=False, clear_site=False, download_status=None):
+def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False, session=None, clear_cookies=False, private=False, download=False, cancel_download=False, close_download=False, appearance=None, event_driven=False, clear_site=False, download_status=None, permission=False):
     env = os.environ.copy()
-    for key in ("ROUTE_SMOKE_CA", "ROUTE_SMOKE_PROXY", "ROUTE_SMOKE_PROFILE", "ROUTE_SMOKE_SESSION", "ROUTE_SMOKE_CLEAR_COOKIES", "ROUTE_SMOKE_PRIVATE", "ROUTE_SMOKE_DOWNLOAD", "ROUTE_SMOKE_APPEARANCE", "ROUTE_SMOKE_EVENT_DRIVEN", "ROUTE_SMOKE_CLEAR_SITE", "ROUTE_SMOKE_DOWNLOAD_STATUS"):
+    for key in ("ROUTE_SMOKE_CA", "ROUTE_SMOKE_PROXY", "ROUTE_SMOKE_PROFILE", "ROUTE_SMOKE_SESSION", "ROUTE_SMOKE_CLEAR_COOKIES", "ROUTE_SMOKE_PRIVATE", "ROUTE_SMOKE_DOWNLOAD", "ROUTE_SMOKE_APPEARANCE", "ROUTE_SMOKE_EVENT_DRIVEN", "ROUTE_SMOKE_CLEAR_SITE", "ROUTE_SMOKE_DOWNLOAD_STATUS", "ROUTE_SMOKE_PERMISSION"):
         env.pop(key, None)
     env["LOCALAPPDATA"] = env["XDG_DATA_HOME"] = str(work)
     if ca is not None:
@@ -236,6 +247,9 @@ def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False, se
     if download_status is not None:
         env["ROUTE_SMOKE_DOWNLOAD_STATUS"] = str(download_status)
 
+    if permission:
+        env["ROUTE_SMOKE_PERMISSION"] = "1"
+
     mode = "--smoke-network-failure" if fail else "--smoke-network"
     subprocess.run([exe, mode, url], env=env, check=True, timeout=45)
 
@@ -261,6 +275,10 @@ def main(exe, openssl):
             browser(exe, http_url + "/http", work, profile="appearance", appearance="restore")
             check(origin.requests[-2:] == [("/http", ""), ("/http", "")],
                   "all three appearance modes worked and dark persisted across a profile restart")
+
+            browser(exe, http_url + "/permissions-check", work, event_driven=True, permission=True)
+            check(origin.requests[-1] == ("/permissions-check", ""),
+                  "Servo delivered a location request and ROUTE denied and displayed it")
 
             browser(exe, http_url + "/seed", work, profile="personal")
             browser(exe, http_url + "/other-profile", work, profile="work")

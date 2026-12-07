@@ -229,6 +229,8 @@ slint::slint! {
         callback set-clear-cookies-on-exit(bool);
         in-out property <bool> block-ads: true;
         in-out property <string> privacy-message;
+        in property <[string]> permission-rows;
+        in-out property <bool> permissions-open;
         callback set-restore-tabs(bool);
         callback clear-cookies();
         callback clear-site-cookies();
@@ -666,6 +668,34 @@ slint::slint! {
                             Button {
                                 text: "Clear site data";
                                 clicked => { root.remove-site-data(site); }
+                            }
+                        }
+                    }
+                    Button {
+                        text: root.permissions-open ? "Hide permission activity" : "Permission activity";
+                        clicked => { root.permissions-open = !root.permissions-open; }
+                    }
+                    if root.permissions-open: VerticalLayout {
+                        spacing: 4px;
+                        Text {
+                            text: "Permission requests reported for this tab";
+                            color: root.quiet;
+                            overflow: elide;
+                        }
+                        if root.permission-rows.length == 0: Text {
+                            text: "No permission requests recorded.";
+                            color: root.quiet;
+                        }
+                        if root.permission-rows.length > 0: ScrollView {
+                            height: 66px;
+                            horizontal-scrollbar-policy: always-off;
+                            viewport-height: max(self.visible-height, root.permission-rows.length * 22px);
+                            for row[index] in root.permission-rows: Text {
+                                y: index * 22px;
+                                width: parent.width;
+                                height: 22px;
+                                text: row;
+                                overflow: elide;
                             }
                         }
                     }
@@ -1138,6 +1168,7 @@ fn show_active(
     ready.dirty.set(true);
     preview.invoke_request_pump();
     ready.refresh_inspector(preview);
+    ready.refresh_permissions(preview);
     ready.update_ime(preview);
 }
 
@@ -1146,6 +1177,7 @@ struct FrameReady {
     tabs: Weak<RefCell<Tabs>>,
     journal: RefCell<network_journal::NetworkJournal>,
     journal_dirty: Cell<bool>,
+    permissions: RefCell<HashMap<WebViewId, Vec<&'static str>>>,
     adblock: adblocker::AdBlocker,
     ime_controls: RefCell<HashMap<WebViewId, (EmbedderControlId, DeviceIntRect)>>,
     tabs_smoke: bool,
@@ -1160,6 +1192,19 @@ struct FrameReady {
 }
 
 impl FrameReady {
+    fn refresh_permissions(&self, preview: &Preview) {
+        let permissions = self.permissions.borrow();
+        let rows: Vec<SharedString> = self
+            .active
+            .get()
+            .and_then(|id| permissions.get(&id))
+            .into_iter()
+            .flatten()
+            .map(|name| format!("{name} · Blocked").into())
+            .collect();
+        preview.set_permission_rows(ModelRc::new(VecModel::from(rows)));
+    }
+
     fn update_ime(&self, preview: &Preview) {
         if !preview.get_page_focused() {
             return;
@@ -1209,6 +1254,40 @@ impl FrameReady {
 }
 
 impl WebViewDelegate for FrameReady {
+    fn request_permission(&self, view: WebView, request: servo::PermissionRequest) {
+        use embedder_traits::PermissionFeature::*;
+
+        let label = match request.feature() {
+            Geolocation => "Location",
+            Notifications => "Notifications",
+            Push => "Push messages",
+            Midi => "MIDI devices",
+            Camera => "Camera",
+            Microphone => "Microphone",
+            Speaker => "Speaker selection",
+            DeviceInfo => "Media device information",
+            BackgroundSync => "Background sync",
+            Bluetooth => "Bluetooth",
+            PersistentStorage => "Persistent storage",
+            ScreenWakeLock(_) => "Screen wake lock",
+            Gamepad => "Gamepad",
+        };
+        request.deny();
+        let id = view.id();
+        {
+            let mut permissions = self.permissions.borrow_mut();
+            let entries = permissions.entry(id).or_default();
+            if !entries.contains(&label) {
+                entries.push(label);
+            }
+        }
+        if self.active.get() == Some(id) {
+            if let Some(preview) = self.preview.upgrade() {
+                self.refresh_permissions(&preview);
+            }
+        }
+    }
+
     fn show_embedder_control(&self, view: WebView, control: EmbedderControl) {
         if let EmbedderControl::InputMethod(control) = control {
             self.ime_controls
@@ -1240,9 +1319,11 @@ impl WebViewDelegate for FrameReady {
         }
     }
     fn notify_url_changed(&self, view: WebView, url: url::Url) {
+        self.permissions.borrow_mut().remove(&view.id());
         if let (Some(preview), Some(tabs)) = (self.preview.upgrade(), self.tabs.upgrade()) {
             if self.active.get() == Some(view.id()) {
                 update_address(&preview, Some(&url));
+                self.refresh_permissions(&preview);
             }
             update_tab_strip(&preview, &tabs.borrow());
         }
@@ -2061,6 +2142,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if args.next().is_some() {
         return Err(io::Error::other("Unexpected extra argument").into());
     }
+    let permission_smoke =
+        network_smoke.is_some() && std::env::var("ROUTE_SMOKE_PERMISSION").as_deref() == Ok("1");
+    if permission_smoke {
+        prefs.dom_geolocation_enabled = true;
+        prefs.dom_geolocation_test_position_enabled = true;
+        prefs.dom_permissions_enabled = true;
+    }
     let private_window = argument.as_deref() == Some("--private")
         || network_smoke.is_some() && std::env::var("ROUTE_SMOKE_PRIVATE").as_deref() == Ok("1");
     if private_window && profile_name.is_some() {
@@ -2215,6 +2303,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         tabs: Rc::downgrade(&tabs),
         journal: RefCell::default(),
         journal_dirty: Cell::new(false),
+        permissions: RefCell::default(),
         ime_controls: RefCell::default(),
         tabs_smoke,
         dirty: Cell::new(false),
@@ -2534,6 +2623,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             removed
         };
         close_ready.journal.borrow_mut().clear(removed.id());
+        close_ready.permissions.borrow_mut().remove(&removed.id());
         close_ready.ime_controls.borrow_mut().remove(&removed.id());
         show_active(&window, &close_tabs, &close_ready, Some(removed));
     });
@@ -2846,6 +2936,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     let received_marker = pixel == Some([0, 128, 0, 255]);
                     if received_marker == test.expect_failure {
                         return;
+                    }
+                    if permission_smoke {
+                        assert!(
+                            preview
+                                .get_permission_rows()
+                                .iter()
+                                .any(|row| row == "Location · Blocked")
+                        );
                     }
                     if let Some(mode) = clear_site_smoke.as_deref() {
                         preview.invoke_refresh_site_data();
