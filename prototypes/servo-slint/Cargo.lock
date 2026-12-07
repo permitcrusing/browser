@@ -6538,6 +6538,7 @@ dependencies = [
  "hyper",
  "ring",
  "servo",
+ "servo-base",
  "servo-embedder-traits",
  "servo-net",
  "slint",
@@ -7185,8 +7186,6 @@ dependencies = [
 [[package]]
 name = "servo-base"
 version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ae14af89f9aef3679d7d4249f29043507c06a5c88eeb0724d873731b7ca1b1a"
 dependencies = [
  "accesskit",
  "crossbeam-channel",

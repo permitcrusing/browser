@@ -3,6 +3,8 @@
 mod adblocker;
 mod address;
 mod autofill;
+#[cfg(windows)]
+mod cookies_vault;
 mod downloads;
 mod ime;
 mod network_journal;
@@ -2273,6 +2275,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let ui_wake = wake.clone();
     preview.on_request_pump(move || ui_wake.wake());
     let tabs = SharedTabs::default();
+    #[cfg(windows)]
+    if profile_directory.is_some() {
+        cookies_vault::install()?;
+    }
     let engine_start = Instant::now();
     let servo = ServoBuilder::default()
         .opts(opts)

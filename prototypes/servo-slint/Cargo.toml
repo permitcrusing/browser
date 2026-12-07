@@ -22,8 +22,13 @@ servo-embedder-traits = "=0.8.0"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 ring = "=0.17.14"
+servo-base = "=0.8.0"
 windows = { version = "=0.62.2", features = ["Security_Credentials_UI", "Win32_Foundation", "Win32_System_WinRT"] }
 windows-future = "=0.3.2"
 
 [workspace]
 resolver = "3"
+
+
+[patch.crates-io]
+servo-base = { path = "vendor/servo-base" }

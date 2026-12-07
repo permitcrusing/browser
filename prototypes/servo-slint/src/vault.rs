@@ -89,6 +89,25 @@ fn contact_scope(profile: &Path) -> io::Result<Vec<u8>> {
 }
 
 #[cfg(windows)]
+fn cookie_scope(profile: &Path) -> io::Result<Vec<u8>> {
+    let name = profile
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| io::Error::other("Invalid Route Vault profile scope"))?;
+    Ok(format!("ROUTE Browser Cookies v1:{name}").into_bytes())
+}
+
+#[cfg(windows)]
+pub fn seal_cookies(data: &[u8], profile: &Path) -> io::Result<Vec<u8>> {
+    seal(data, &cookie_scope(profile)?)
+}
+
+#[cfg(windows)]
+pub fn open_cookies(data: &[u8], profile: &Path) -> io::Result<Vec<u8>> {
+    open(data, &cookie_scope(profile)?)
+}
+
+#[cfg(windows)]
 fn login_scope(profile: &Path, origin: &str) -> io::Result<Vec<u8>> {
     let name = profile
         .file_name()

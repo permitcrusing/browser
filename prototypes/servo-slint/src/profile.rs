@@ -73,7 +73,10 @@ impl Profile {
     }
 
     pub fn remove_persisted_cookies(&self) -> io::Result<()> {
-        remove_if_present(&self.directory.join("cookie_jar.json"))
+        remove_if_present(&self.directory.join("cookie_jar.json"))?;
+        #[cfg(windows)]
+        remove_if_present(&self.directory.join(crate::cookies_vault::ENCRYPTED))?;
+        Ok(())
     }
 
     pub fn directory(&self) -> &Path {
