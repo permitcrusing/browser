@@ -134,6 +134,13 @@ jobs:
           }
           $bin = Join-Path $package.FullName 'bin'
           Copy-Item -LiteralPath 'route-release-target/release/route-servo-slint-spike.exe' -Destination $bin
+          # Use the packaged runtime for validation, even on a runner with the SDK installed.
+          $sdkBin = (Join-Path $env:ROUTE_GSTREAMER 'bin').TrimEnd('\', '/')
+          $env:PATH = (($env:PATH -split ';') | Where-Object { $_.TrimEnd('\', '/') -ne $sdkBin }) -join ';'
+          $env:PATH = "$bin;$env:PATH"
+          $scanner = Get-ChildItem -LiteralPath (Join-Path $package.FullName 'libexec') -Recurse -File -Filter 'gst-plugin-scanner.exe' | Select-Object -First 1
+          if (!$scanner) { throw 'Packaged GStreamer plugin scanner is missing' }
+          $env:GST_PLUGIN_SCANNER_1_0 = $scanner.FullName
           $env:GST_PLUGIN_SYSTEM_PATH_1_0 = Join-Path $package.FullName 'lib/gstreamer-1.0'
           $env:GST_PLUGIN_PATH_1_0 = ''
           $env:GST_REGISTRY = Join-Path $env:RUNNER_TEMP 'route-gstreamer-validation.bin'
@@ -145,6 +152,18 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & (Join-Path $bin 'gst-launch-1.0.exe') -q videotestsrc num-buffers=10 '!' vp9enc '!' vp9dec '!' fakesink
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (!(Get-Command ffmpeg.exe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --no-progress -y
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          $fixture = Join-Path $env:RUNNER_TEMP 'route-h264-aac.mp4'
+          & ffmpeg.exe -nostdin -loglevel error -y -f lavfi -i 'testsrc2=size=128x72:rate=15' -f lavfi -i 'sine=frequency=440:sample_rate=48000' -t 1 -c:v libx264 -pix_fmt yuv420p -c:a aac $fixture
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & (Join-Path $bin 'gst-launch-1.0.exe') -q filesrc "location=$fixture" '!' qtdemux name=demux demux.video_0 '!' queue '!' h264parse '!' avdec_h264 '!' fakesink demux.audio_0 '!' queue '!' aacparse '!' avdec_aac '!' fakesink
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Write-Host "Packaged Windows runtime decoded VP8, VP9, Vorbis, Opus, H.264 and AAC"
+          $size = (Get-ChildItem -LiteralPath $package.FullName -Recurse -File | Measure-Object -Property Length -Sum).Sum
+          Write-Host "Uncompressed package size: $size bytes"
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:
