@@ -24,7 +24,7 @@ use std::{
     rc::{Rc, Weak},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -249,6 +249,8 @@ slint::slint! {
         in-out property <int> inspector-filter;
         in-out property <string> inspector-search;
         in-out property <bool> inspector-slowest-first;
+        in-out property <bool> inspector-paused;
+        changed inspector-paused => { root.refresh-inspector(); }
         changed inspector-slowest-first => { root.refresh-inspector(); }
         changed inspector-search => { root.refresh-inspector(); }
         changed inspector-filter => { root.refresh-inspector(); }
@@ -826,9 +828,13 @@ slint::slint! {
                             text: "Slowest first";
                             checked <=> root.inspector-slowest-first;
                         }
+                        Button {
+                            text: root.inspector-paused ? "Resume" : "Pause";
+                            clicked => { root.inspector-paused = !root.inspector-paused; }
+                        }
                     }
                     if root.request-rows.length == 0: Text {
-                        text: root.inspector-has-entries ? "No requests match this filter." : "Requests appear as this tab loads.";
+                        text: root.inspector-has-entries ? "No requests match this filter." : root.inspector-paused ? "Recording paused." : "Requests appear as this tab loads.";
                         vertical-stretch: 1;
                     }
                     if root.request-rows.length > 0: ScrollView {
@@ -1067,6 +1073,14 @@ slint::slint! {
                 }
             }
         }
+    }
+}
+
+fn sync_inspector_capture(epoch: &AtomicUsize, enabled: bool) {
+    // Capture transitions run on the UI thread. Odd epochs accept entries.
+    let previous = epoch.load(Ordering::Relaxed);
+    if (previous % 2 == 1) != enabled {
+        epoch.store(previous.wrapping_add(1), Ordering::Release);
     }
 }
 
@@ -1398,10 +1412,9 @@ impl WebViewDelegate for FrameReady {
             );
         if blocked
             && self.active.get() == Some(view.id())
-            && self
-                .preview
-                .upgrade()
-                .is_some_and(|preview| preview.get_inspector_open())
+            && self.preview.upgrade().is_some_and(|preview| {
+                preview.get_inspector_open() && !preview.get_inspector_paused()
+            })
         {
             self.journal.borrow_mut().record_blocked(
                 view.id(),
@@ -1475,6 +1488,7 @@ enum SmokeStep {
     Download,
     NewTab,
     SecondTab,
+    SecondTabRecorded,
     FirstTab,
     CloseTab,
     RemainingTab,
@@ -2302,15 +2316,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if profile_directory.is_some() {
         cookies_vault::install()?;
     }
-    let capturing_requests = Arc::new(AtomicBool::new(false));
-    let capture_enabled = capturing_requests.clone();
+    let capture_epoch = Arc::new(AtomicUsize::new(0));
+    let capture_enabled = capture_epoch.clone();
+    let fetch_epoch = capture_epoch.clone();
     let (fetch_sender, completed_fetches) = std::sync::mpsc::sync_channel(256);
     let fetch_wake = wake.clone();
     assert!(
         net::route_observer::install(
-            move || capture_enabled.load(std::sync::atomic::Ordering::Relaxed),
+            move || capture_enabled.load(Ordering::Acquire) % 2 == 1,
             move |fetch| {
-                if fetch_sender.try_send(fetch).is_ok() {
+                let epoch = fetch_epoch.load(Ordering::Acquire);
+                if epoch % 2 == 1 && fetch_sender.try_send((epoch, fetch)).is_ok() {
                     fetch_wake.wake();
                 }
             },
@@ -2557,14 +2573,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    let inspector_capture = capturing_requests.clone();
+    let inspector_capture = capture_epoch.clone();
     let inspector = ready.clone();
     let inspector_window = preview.as_weak();
     preview.on_refresh_inspector(move || {
         if let Some(window) = inspector_window.upgrade() {
-            inspector_capture.store(
-                window.get_inspector_open(),
-                std::sync::atomic::Ordering::Relaxed,
+            sync_inspector_capture(
+                &inspector_capture,
+                window.get_inspector_open() && !window.get_inspector_paused(),
             );
             inspector.refresh_inspector(&window);
         }
@@ -2753,7 +2769,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             return;
         }
 
-        capturing_requests.store(preview.get_inspector_open(), Ordering::Relaxed);
+        sync_inspector_capture(
+            &capture_epoch,
+            preview.get_inspector_open() && !preview.get_inspector_paused(),
+        );
         if (smoke_cancel_download || smoke_close_download)
             && matches!(smoke_step, SmokeStep::Download)
             && smoke_download_directory
@@ -2775,7 +2794,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         for update in downloads.borrow_mut().updates() {
             if let Some(id) = download_tabs.borrow_mut().remove(&update.id) {
-                if tabs.borrow().views.iter().any(|view| view.id() == id) {
+                if !preview.get_inspector_paused()
+                    && tabs.borrow().views.iter().any(|view| view.id() == id)
+                {
                     ready.journal.borrow_mut().record_download(id, &update);
                     ready.refresh_inspector(&preview);
                 }
@@ -2860,8 +2881,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if let (Some(report), Some(started)) = (&pump_performance, started) {
             report.borrow_mut().engine.observe(started.elapsed());
         }
-        for fetch in completed_fetches.try_iter().take(256) {
-            if preview.get_inspector_open() && ready.active.get() == Some(fetch.tab) {
+        let current_epoch = capture_epoch.load(Ordering::Relaxed);
+        for (epoch, fetch) in completed_fetches.try_iter().take(256) {
+            if epoch == current_epoch
+                && preview.get_inspector_open()
+                && !preview.get_inspector_paused()
+                && ready.active.get() == Some(fetch.tab)
+            {
                 ready.journal.borrow_mut().record_fetch(fetch);
                 ready.journal_dirty.set(true);
                 if smoke {
@@ -3146,13 +3172,30 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         && preview.get_active_tab() == 1
                         && preview.get_request_rows().row_count() == 0 =>
                 {
+                    preview.set_inspector_paused(true);
+                    preview.invoke_refresh_inspector();
                     preview.invoke_navigate(SECOND_TAB_ADDRESS.into());
                     SmokeStep::SecondTab
                 }
                 SmokeStep::SecondTab
                     if pixel == Some([255, 165, 0, 255])
                         && address == SECOND_TAB_ADDRESS
-                        && back =>
+                        && back
+                        && !preview.get_loading() =>
+                {
+                    assert_eq!(preview.get_request_rows().row_count(), 0);
+                    preview.set_inspector_paused(false);
+                    preview.invoke_refresh_inspector();
+                    preview.invoke_reload();
+                    SmokeStep::SecondTabRecorded
+                }
+                SmokeStep::SecondTabRecorded
+                    if pixel == Some([255, 165, 0, 255])
+                        && address == SECOND_TAB_ADDRESS
+                        && preview
+                            .get_request_rows()
+                            .iter()
+                            .any(|row| row.contains("HTTP 200")) =>
                 {
                     smoke_chord(
                         &preview,

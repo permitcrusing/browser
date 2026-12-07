@@ -141,3 +141,5 @@ The inspector filter can show HTTP errors (4xx and 5xx), requests without an HTT
 Search matches part of a host or origin and combines with the outcome filter. It searches only the recorded scheme, host, and port.
 
 Slowest first sorts matching requests by total elapsed time. Rows without a measured duration come last. Turning the option off restores newest first.
+
+Pause freezes the existing journal while navigation and downloads continue. Search and filters remain usable. Resume records later outcomes without restoring entries skipped during the pause.
