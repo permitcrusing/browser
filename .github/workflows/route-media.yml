@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: route-gstreamer-${{ github.ref }}
+  group: route-gstreamer-${{ github.sha }}
   cancel-in-progress: true
 
 jobs:
@@ -140,6 +140,10 @@ jobs:
           & (Join-Path $bin 'gst-launch-1.0.exe') -q audiotestsrc num-buffers=10 '!' vorbisenc '!' vorbisdec '!' fakesink
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & (Join-Path $bin 'gst-launch-1.0.exe') -q videotestsrc num-buffers=10 '!' vp8enc '!' vp8dec '!' fakesink
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & (Join-Path $bin 'gst-launch-1.0.exe') -q audiotestsrc num-buffers=10 '!' opusenc '!' opusdec '!' fakesink
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & (Join-Path $bin 'gst-launch-1.0.exe') -q videotestsrc num-buffers=10 '!' vp9enc '!' vp9dec '!' fakesink
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'

@@ -101,3 +101,7 @@ HTTP(S)-запросы через коннектор Servo, включая яв�
 $env:ROUTE_PERF_LOG = "$env:TEMP\route-frame-timings.txt"
 & ".\bin\route-servo-slint-spike.exe"
 ```
+
+### Потоковое видео
+
+CI отдельно проверяет прямое воспроизведение VP8, VP9, Opus, Vorbis, H.264 и AAC, а также печатает ответы `canPlayType` и наличие `MediaSource` для этих форматов. Локальное воспроизведение файла проверяет декодер. Адаптивная подача сегментов требует отдельного API движка и тестирования с самим сайтом. В закреплённой версии Servo 0.8.0 обработка `MediaSource` в HTMLMediaElement отмечена как TODO.

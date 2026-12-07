@@ -1,50 +1,82 @@
 """Exercise HTML audio and video playback through Servo and GStreamer."""
 
 import functools
+import json
 import http.server
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from urllib.parse import unquote
 
 from smoke_network import browser, serve
 
 
 PAGE = """<!doctype html>
 <body style="background:navy">
-<video muted playsinline src="/sample.webm"></video>
-<audio muted src="/sample.ogg"></audio>
 <script>
-const media = [...document.querySelectorAll("video,audio")];
-let complete = 0;
-for (const element of media) {
-    element.addEventListener("ended", () => {
-        if (element.currentTime > 0.3 &&
-            (element.tagName !== "VIDEO" || element.videoWidth > 0)) {
-            if (++complete === media.length) document.body.style.background = "green";
-        }
-    }, {once: true});
-    element.addEventListener("error", () => document.body.style.background = "red");
-    element.play().catch(() => document.body.style.background = "red");
-}
+const type = %s;
+const source = %s;
+const tag = type.startsWith("audio/") ? "audio" : "video";
+const player = document.createElement(tag);
+player.muted = true;
+player.playsInline = true;
+document.body.appendChild(player);
+const capabilities = {
+    direct: player.canPlayType(type),
+    mse: typeof MediaSource === "function" &&
+        typeof MediaSource.isTypeSupported === "function" &&
+        MediaSource.isTypeSupported(type),
+    mediaSource: typeof MediaSource === "function",
+};
+fetch("/caps/" + encodeURIComponent(JSON.stringify(capabilities))).then(() => {
+    player.src = source;
+    player.play().catch(() => document.body.style.background = "red");
+});
+player.addEventListener("ended", () => {
+    if (player.currentTime > 0.3 && (tag === "audio" || player.videoWidth > 0)) {
+        document.body.style.background = "green";
+    }
+}, {once: true});
+player.addEventListener("error", () => document.body.style.background = "red");
 </script>
 """
 
+VIDEO = ["-f", "lavfi", "-i", "testsrc2=size=128x72:rate=15", "-t", "1",
+         "-pix_fmt", "yuv420p"]
+AUDIO = ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "1"]
+
+FIXTURES = (
+    ("vp8", "video/webm; codecs=vp8", "webm", VIDEO + ["-c:v", "libvpx", "-deadline", "realtime"]),
+    ("vorbis", "audio/ogg; codecs=vorbis", "ogg", AUDIO + ["-c:a", "libvorbis"]),
+    ("vp9", 'video/webm; codecs="vp09.00.10.08"', "webm",
+     VIDEO + ["-c:v", "libvpx-vp9", "-deadline", "realtime"]),
+    ("opus", "audio/webm; codecs=opus", "webm", AUDIO + ["-c:a", "libopus"]),
+    ("h264", 'video/mp4; codecs="avc1.42C00A"', "mp4",
+     VIDEO + ["-c:v", "libx264", "-profile:v", "baseline", "-level:v", "1.0", "-movflags", "+faststart"]),
+    ("aac", 'audio/mp4; codecs="mp4a.40.2"', "m4a", AUDIO + ["-c:a", "aac", "-movflags", "+faststart"]),
+)
+
 
 def generate(work):
-    commands = [
-        ["-f", "lavfi", "-i", "testsrc2=size=128x72:rate=15", "-t", "1",
-         "-c:v", "libvpx", "-pix_fmt", "yuv420p", "sample.webm"],
-        ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "1",
-         "-c:a", "libvorbis", "sample.ogg"],
-    ]
-    for command in commands:
-        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", *command],
+    for name, kind, extension, command in FIXTURES:
+        sample = f"{name}.{extension}"
+        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", *command, sample],
                        cwd=work, check=True, timeout=30)
-    (work / "index.html").write_text(PAGE, encoding="utf-8")
+        (work / f"{name}.html").write_text(
+            PAGE % (json.dumps(kind), json.dumps("/" + sample)), encoding="utf-8"
+        )
 
 
 class Origin(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.startswith("/caps/"):
+            self.server.requests.append(json.loads(unquote(self.path.removeprefix("/caps/"))))
+            self.send_response(204)
+            self.end_headers()
+            return
+        super().do_GET()
+
     def log_message(self, fmt, *args):
         if len(args) > 1 and str(args[1]).startswith(("4", "5")):
             super().log_message(fmt, *args)
@@ -58,9 +90,12 @@ def main(executable):
             ("127.0.0.1", 0), functools.partial(Origin, directory=work),
         )
         with serve(origin) as server:
-            browser(executable, f"http://127.0.0.1:{server.server_port}/index.html",
-                    work, event_driven=True)
-    print("PASS Servo played both WebM video and Ogg audio to completion")
+            for codec, *_ in FIXTURES:
+                browser(executable, f"http://127.0.0.1:{server.server_port}/{codec}.html",
+                        work, event_driven=True)
+                capabilities = server.requests[-1]
+                print(f"PASS Servo played {codec}; capabilities {json.dumps(capabilities)}",
+                      flush=True)
 
 
 if __name__ == "__main__":
