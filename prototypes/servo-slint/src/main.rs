@@ -2535,11 +2535,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
+    let inspector_capture = capturing_requests.clone();
     let inspector = ready.clone();
     let inspector_window = preview.as_weak();
     preview.on_refresh_inspector(move || {
         if let Some(window) = inspector_window.upgrade() {
-            capturing_requests.store(
+            inspector_capture.store(
                 window.get_inspector_open(),
                 std::sync::atomic::Ordering::Relaxed,
             );
@@ -2715,7 +2716,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let closing_downloads = downloads.clone();
     let window = preview.as_weak();
     let pump = RefCell::new(move || {
+        let Some(preview) = window.upgrade() else {
+            return;
+        };
         if smoke && Instant::now() >= deadline {
+            eprintln!(
+                "Inspector rows: {:?}",
+                preview.get_request_rows().iter().collect::<Vec<_>>()
+            );
             eprintln!(
                 "Smoke test timed out waiting for {smoke_step:?}; last frame {observed_frame:?}"
             );
@@ -2723,9 +2731,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             return;
         }
 
-        let Some(preview) = window.upgrade() else {
-            return;
-        };
+        capturing_requests.store(preview.get_inspector_open(), Ordering::Relaxed);
         if (smoke_cancel_download || smoke_close_download)
             && matches!(smoke_step, SmokeStep::Download)
             && smoke_download_directory
@@ -2836,6 +2842,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if preview.get_inspector_open() && ready.active.get() == Some(fetch.tab) {
                 ready.journal.borrow_mut().record_fetch(fetch);
                 ready.journal_dirty.set(true);
+                if smoke {
+                    ready.dirty.set(true);
+                }
             }
         }
         if ready.journal_dirty.get() {
