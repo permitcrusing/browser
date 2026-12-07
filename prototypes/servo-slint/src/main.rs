@@ -89,6 +89,7 @@ slint::slint! {
         in property <string> label;
         in property <bool> enabled: true;
         in property <bool> selected;
+        in property <bool> left-label;
         in property <color> ink;
         in property <color> fill;
         callback clicked();
@@ -107,7 +108,9 @@ slint::slint! {
             text: root.label;
             color: root.ink;
             opacity: root.enabled ? 1 : 0.45;
-            horizontal-alignment: center;
+            x: root.left-label ? 12px : 0px;
+            width: parent.width - self.x;
+            horizontal-alignment: root.left-label ? left : center;
             vertical-alignment: center;
             overflow: elide;
         }
@@ -136,6 +139,9 @@ slint::slint! {
             + " · " + root.connection-mode;
         private property <color> omnibox: root.dark ? #393a3c : #e9e9eb;
         private property <bool> chrome-menu-open;
+        out property <bool> profile-menu-open;
+        out property <length> profile-button-center-x: page-area.x + profile-picker.x + profile-picker.width / 2;
+        out property <length> profile-button-center-y: page-area.y + profile-picker.y + profile-picker.height / 2;
         out property <bool> dark: root.appearance == 2 || (root.appearance == 0 && root.system-dark);
         private property <color> chrome: root.dark ? #202020 : #f0f0ef;
         private property <color> field: root.dark ? #171717 : #fafaf9;
@@ -166,7 +172,10 @@ slint::slint! {
         in property <image> frame;
         in property <bool> new-tab-page: true;
         changed new-tab-page => {
-            if !root.new-tab-page { address-field.focus(); }
+            if !root.new-tab-page {
+                root.profile-menu-open = false;
+                address-field.focus();
+            }
         }
         in-out property <bool> inspector-open;
         in-out property <bool> privacy-open;
@@ -268,6 +277,13 @@ slint::slint! {
                     if trigger { root.open-private(); }
                     return accept;
                 }
+                if event.text == Key.Escape && root.profile-menu-open {
+                    if trigger {
+                        root.profile-menu-open = false;
+                        root.focus-start();
+                    }
+                    return accept;
+                }
                 if event.modifiers.shift || event.modifiers.meta {
                     return reject;
                 }
@@ -346,6 +362,7 @@ slint::slint! {
                             ChromeButton {
                                 width: parent.width - (index == root.active-tab ? 28px : 0px);
                                 label: label;
+                                left-label: true;
                                 ink: index == root.active-tab ? root.ink : root.quiet;
                                 fill: root.selected;
                                 clicked => { root.select-tab(index); }
@@ -761,11 +778,19 @@ slint::slint! {
                                 accepted => { root.navigate(self.text); }
                             }
                         }
-                        ChromeButton {
+                        TouchArea {
+                            width: parent.width;
+                            height: parent.height;
+                            enabled: root.profile-menu-open;
+                            z: 1;
+                            clicked => { root.profile-menu-open = false; }
+                        }
+                        profile-picker := ChromeButton {
                             x: (parent.width - self.width) / 2;
                             y: start-box.y + start-box.height + 26px;
                             width: min(250px, max(172px, self.min-width));
                             height: 38px;
+                            z: 2;
                             label: root.profile-status + "  ⌄";
                             accessible-label: "Profile and connection settings";
                             ink: root.ink;
@@ -773,8 +798,62 @@ slint::slint! {
                             selected: true;
                             border-radius: self.height / 2;
                             clicked => {
-                                root.privacy-open = !root.privacy-open;
-                                if root.privacy-open { root.inspector-open = false; root.downloads-open = false; }
+                                root.profile-menu-open = !root.profile-menu-open;
+                                if root.profile-menu-open { profile-jump.focus(); }
+                            }
+                        }
+                        profile-menu := Rectangle {
+                            visible: root.profile-menu-open;
+                            z: 3;
+                            x: (parent.width - self.width) / 2;
+                            y: min(profile-picker.y + profile-picker.height + 8px, parent.height - self.height - 8px);
+                            width: min(320px, parent.width - 32px);
+                            height: 106px;
+                            border-width: 1px;
+                            border-color: root.line;
+                            border-radius: 12px;
+                            background: root.dark ? #2b2c2e : #ffffff;
+                            TouchArea { }
+                            VerticalLayout {
+                                padding: 9px;
+                                spacing: 6px;
+                                Text {
+                                    text: root.profile-status;
+                                    color: root.quiet;
+                                    vertical-alignment: center;
+                                }
+                                HorizontalLayout {
+                                    spacing: 5px;
+                                    profile-jump := LineEdit {
+                                        placeholder-text: "Profile name";
+                                        horizontal-stretch: 1;
+                                        accepted => {
+                                            root.profile-menu-open = false;
+                                            root.open-profile(self.text);
+                                        }
+                                    }
+                                    ChromeButton {
+                                        label: "Open";
+                                        ink: root.ink;
+                                        fill: root.selected;
+                                        clicked => {
+                                            root.profile-menu-open = false;
+                                            root.open-profile(profile-jump.text);
+                                        }
+                                    }
+                                }
+                                ChromeButton {
+                                    label: "Privacy Center";
+                                    left-label: true;
+                                    ink: root.ink;
+                                    fill: root.selected;
+                                    clicked => {
+                                        root.profile-menu-open = false;
+                                        root.privacy-open = true;
+                                        root.inspector-open = false;
+                                        root.downloads-open = false;
+                                    }
+                                }
                             }
                         }
                     }
@@ -2324,6 +2403,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 SmokeStep::Start if start_page && navigation_smoke => {
                     if tabs_smoke {
+                        smoke_click(
+                            &preview,
+                            slint::LogicalPosition::new(
+                                preview.get_profile_button_center_x(),
+                                preview.get_profile_button_center_y(),
+                            ),
+                        );
+                        assert!(
+                            preview.get_profile_menu_open(),
+                            "profile picker did not open"
+                        );
+                        smoke_key(&preview, slint::platform::Key::Escape.into());
+                        assert!(
+                            !preview.get_profile_menu_open(),
+                            "Escape did not close the profile picker"
+                        );
                         preview.set_inspector_open(true);
                     }
                     preview.invoke_focus_start();
