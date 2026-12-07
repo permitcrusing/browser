@@ -25,6 +25,9 @@ class Origin(http.server.BaseHTTPRequestHandler):
         cookie = self.headers.get("Cookie", "")
         path = urlsplit(self.path).path
         self.server.requests.append((path, cookie))
+        if path == "/inspector-missing":
+            self.send_error(404)
+            return
         if path.startswith("/download-"):
             if cookie or path == "/download-missing.bin":
                 self.send_error(404)
@@ -47,6 +50,7 @@ class Origin(http.server.BaseHTTPRequestHandler):
             return
         expected = {
             "/http": "",
+            "/inspector": "",
             "/https": "",
             "/proxy": "",
             "/proxy-refusal": "",
@@ -74,7 +78,14 @@ class Origin(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         body = GREEN
         content_type = "text/html"
-        if path == "/permissions-check":
+        if path == "/inspector":
+            body = b"""<!doctype html><body style="background:navy">
+<script>
+fetch('/inspector-missing?private=token').then(response => {
+    if (response.status === 404) document.body.style.background = 'green';
+});
+</script>"""
+        elif path == "/permissions-check":
             body = b"""<!doctype html><body style="background:navy">
 <script>
 addEventListener("load", () => {
@@ -270,6 +281,9 @@ def main(exe, openssl):
             http_url = f"http://127.0.0.1:{origin.server_port}"
             browser(exe, http_url + "/http", work, event_driven=True)
             check(origin.requests == [("/http", "")], "Servo completed HTTP navigation without a polling timer")
+            browser(exe, http_url + "/inspector", work, event_driven=True)
+            check(origin.requests[-2:] == [("/inspector", ""), ("/inspector-missing", "")],
+                  "Inspector recorded a 200 page and 404 subresource")
 
             browser(exe, http_url + "/http", work, profile="appearance", appearance="save")
             browser(exe, http_url + "/http", work, profile="appearance", appearance="restore")

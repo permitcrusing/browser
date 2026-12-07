@@ -23,6 +23,20 @@ impl NetworkJournal {
         }
     }
 
+    pub fn record_fetch(&mut self, fetch: net::route_observer::CompletedFetch) {
+        let kind = if fetch.page { "Page" } else { "Resource" };
+        let status = fetch
+            .status
+            .map_or_else(|| "No HTTP response".into(), |code| format!("HTTP {code}"));
+        let row = format!(
+            "{}  {}  · {kind} · {status} · {} ms",
+            fetch.method,
+            fetch.origin,
+            fetch.elapsed.as_millis()
+        );
+        push_entry(self.0.entry(fetch.tab).or_default(), row);
+    }
+
     pub fn record_download(&mut self, tab: WebViewId, update: &crate::downloads::Update) {
         let details = &update.details;
         let status = details

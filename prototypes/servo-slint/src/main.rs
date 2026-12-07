@@ -1371,7 +1371,8 @@ impl WebViewDelegate for FrameReady {
                     .map(servo::ServoUrl::as_url)
                     .or(view.url().as_ref()),
             );
-        if self.active.get() == Some(view.id())
+        if blocked
+            && self.active.get() == Some(view.id())
             && self
                 .preview
                 .upgrade()
@@ -2279,6 +2280,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if profile_directory.is_some() {
         cookies_vault::install()?;
     }
+    let capturing_requests = Arc::new(AtomicBool::new(false));
+    let capture_enabled = capturing_requests.clone();
+    let (fetch_sender, completed_fetches) = std::sync::mpsc::sync_channel(256);
+    let fetch_wake = wake.clone();
+    assert!(
+        net::route_observer::install(
+            move || capture_enabled.load(std::sync::atomic::Ordering::Relaxed),
+            move |fetch| {
+                if fetch_sender.try_send(fetch).is_ok() {
+                    fetch_wake.wake();
+                }
+            },
+        ),
+        "fetch observer must be installed before starting Servo"
+    );
     let engine_start = Instant::now();
     let servo = ServoBuilder::default()
         .opts(opts)
@@ -2523,6 +2539,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let inspector_window = preview.as_weak();
     preview.on_refresh_inspector(move || {
         if let Some(window) = inspector_window.upgrade() {
+            capturing_requests.store(
+                window.get_inspector_open(),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             inspector.refresh_inspector(&window);
         }
     });
@@ -2812,6 +2832,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if let (Some(report), Some(started)) = (&pump_performance, started) {
             report.borrow_mut().engine.observe(started.elapsed());
         }
+        for fetch in completed_fetches.try_iter().take(256) {
+            if preview.get_inspector_open() && ready.active.get() == Some(fetch.tab) {
+                ready.journal.borrow_mut().record_fetch(fetch);
+                ready.journal_dirty.set(true);
+            }
+        }
         if ready.journal_dirty.get() {
             ready.refresh_inspector(&preview);
         }
@@ -2932,12 +2958,30 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     let record =
                         format!("GET  {}  · Page", test.url.origin().ascii_serialization());
-                    if !preview
-                        .get_request_rows()
-                        .iter()
-                        .any(|row| row == record.as_str())
-                    {
+                    if !preview.get_request_rows().iter().any(|row| {
+                        let expected = if test.expect_failure {
+                            "No HTTP response"
+                        } else {
+                            "HTTP 200"
+                        };
+                        row.strip_prefix(&record).is_some_and(|tail| {
+                            tail.starts_with(&format!(" · {expected} · ")) && tail.ends_with(" ms")
+                        })
+                    }) {
                         return;
+                    }
+                    if test.url.path() == "/inspector" {
+                        let prefix = format!(
+                            "GET  {}  · Resource · HTTP 404 · ",
+                            test.url.origin().ascii_serialization()
+                        );
+                        if !preview.get_request_rows().iter().any(|row| {
+                            row.strip_prefix(&prefix)
+                                .and_then(|tail| tail.strip_suffix(" ms"))
+                                .is_some_and(|elapsed| elapsed.parse::<u128>().is_ok())
+                        }) {
+                            return;
+                        }
                     }
                     let received_marker = pixel == Some([0, 128, 0, 255]);
                     if received_marker == test.expect_failure {
@@ -3006,8 +3050,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if destination
                         && tabs_smoke
                         && back
-                        && preview.get_request_rows().row_data(0).as_deref()
-                            == Some("GET  https://route.invalid  · Page") =>
+                        && preview.get_request_rows().iter().any(|row| {
+                            row.starts_with("GET  https://route.invalid  · Page · HTTP 200 · ")
+                                && row.ends_with(" ms")
+                        }) =>
                 {
                     smoke_click(
                         &preview,
@@ -3053,8 +3099,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if destination
                         && back
                         && tabs.borrow().views.len() == 1
-                        && preview.get_request_rows().row_data(0).as_deref()
-                            == Some("GET  https://route.invalid  · Page") =>
+                        && preview.get_request_rows().iter().any(|row| {
+                            row.starts_with("GET  https://route.invalid  · Page · HTTP 200 · ")
+                                && row.ends_with(" ms")
+                        }) =>
                 {
                     preview.invoke_clear_inspector();
                     if preview.get_request_rows().row_count() != 0 {

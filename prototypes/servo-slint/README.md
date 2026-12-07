@@ -133,3 +133,5 @@ CI отдельно проверяет прямое воспроизведени
 Именованные профили Windows читают и пишут cookie jar через Route Vault. При первом запуске старый `cookie_jar.json` переносится в `cookie_jar.dpapi`. После успешной записи открытый файл удаляется. Новые записи шифруются до записи на диск. При ошибке чтения защищённый файл сохраняется для восстановления. Политики очистки cookies по-прежнему применяются.
 
 Этот путь использует отдельную область AES-256-GCM и DPAPI для каждого профиля. Куки остаются доступны движку во время работы, а прошлые копии старого JSON и другие хранилища сайтов этим переносом не защищаются. Linux и macOS пока используют стандартное хранилище Servo.
+
+While Network Inspector is open, it shows completed HTTP(S) fetches for the selected tab. Each entry contains an origin, a status (if available) and elapsed time through completion. Cached responses can appear here. Requests without a tab and separate intermediate responses inside a single fetch are outside this view. The journal stores no paths or query strings.

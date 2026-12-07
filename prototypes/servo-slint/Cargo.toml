@@ -31,4 +31,5 @@ resolver = "3"
 
 
 [patch.crates-io]
+servo-net = { path = "vendor/servo-net" }
 servo-base = { path = "vendor/servo-base" }
