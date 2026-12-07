@@ -165,6 +165,9 @@ slint::slint! {
         changed page-height => { root.request-pump(); }
         in property <image> frame;
         in property <bool> new-tab-page: true;
+        changed new-tab-page => {
+            if !root.new-tab-page { address-field.focus(); }
+        }
         in-out property <bool> inspector-open;
         in-out property <bool> privacy-open;
         in-out property <bool> downloads-open;
