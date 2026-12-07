@@ -9,6 +9,7 @@ mod network_journal;
 mod network_smoke;
 mod performance;
 mod profile;
+mod retention;
 mod session;
 mod vault;
 
@@ -194,8 +195,20 @@ slint::slint! {
         in-out property <bool> contact-settings-open;
         in-out property <string> contact-name;
         in-out property <string> contact-email;
+        in-out property <string> contact-telephone;
+        in-out property <string> contact-street;
+        in-out property <string> contact-city;
+        in-out property <string> contact-postal-code;
+        public function reset-contact-editor() {
+            root.contact-name = "";
+            root.contact-email = "";
+            root.contact-telephone = "";
+            root.contact-street = "";
+            root.contact-city = "";
+            root.contact-postal-code = "";
+        }
         in-out property <string> contact-message;
-        callback save-contact(string, string);
+        callback save-contact();
         callback fill-contact();
         callback clear-contact();
         in property <bool> clearing-cookies;
@@ -211,6 +224,8 @@ slint::slint! {
         callback remove-site-data(string);
         in-out property <bool> site-data-open;
         in property <[string]> site-data-rows;
+        in property <[bool]> site-purge-on-exit;
+        callback toggle-site-retention(string);
         callback clear-http-cache();
         in property <[string]> request-rows;
         in-out property <bool> blocked-requests-only;
@@ -631,6 +646,11 @@ slint::slint! {
                                 overflow: elide;
                             }
                             Button {
+                                text: root.site-purge-on-exit[index] ? "Keep on exit" : "Clear on exit";
+                                enabled: root.persistent-profile;
+                                clicked => { root.toggle-site-retention(site); }
+                            }
+                            Button {
                                 text: "Clear site data";
                                 clicked => { root.remove-site-data(site); }
                             }
@@ -649,9 +669,19 @@ slint::slint! {
                         }
                         HorizontalLayout {
                             spacing: 6px;
+                            LineEdit { text <=> root.contact-telephone; placeholder-text: "Telephone"; }
+                            LineEdit { text <=> root.contact-street; placeholder-text: "Street address"; }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            LineEdit { text <=> root.contact-city; placeholder-text: "City"; }
+                            LineEdit { text <=> root.contact-postal-code; placeholder-text: "Postal code"; }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
                             Button {
                                 text: "Save contact";
-                                clicked => { root.save-contact(root.contact-name, root.contact-email); }
+                                clicked => { root.save-contact(); }
                             }
                             Button {
                                 text: "Fill focused form";
@@ -1373,14 +1403,27 @@ fn all_site_data() -> servo::StorageType {
     servo::StorageType::Cookies | servo::StorageType::Local | servo::StorageType::Session
 }
 
-fn refresh_site_data(window: &Preview, servo: &servo::Servo) {
-    let sites: Vec<SharedString> = servo
+fn refresh_site_data(window: &Preview, servo: &servo::Servo, retention: &retention::Retention) {
+    let sites: std::collections::BTreeSet<_> = servo
         .site_data_manager()
         .site_data(all_site_data())
         .into_iter()
-        .map(|site| site.name().into())
+        .map(|site| site.name())
+        .chain(retention.sites().map(str::to_owned))
         .collect();
-    window.set_site_data_rows(ModelRc::new(VecModel::from(sites)));
+    let flags: Vec<_> = sites.iter().map(|site| retention.contains(site)).collect();
+    let labels: Vec<SharedString> = sites.into_iter().map(Into::into).collect();
+    window.set_site_purge_on_exit(ModelRc::new(VecModel::from(flags)));
+    window.set_site_data_rows(ModelRc::new(VecModel::from(labels)));
+}
+
+fn purge_retained_sites(servo: &servo::Servo, retention: &retention::Retention) {
+    let sites: Vec<_> = retention.sites().collect();
+    if !sites.is_empty() {
+        servo
+            .site_data_manager()
+            .clear_site_data(&sites, all_site_data());
+    }
 }
 
 fn clear_active_site(
@@ -1388,6 +1431,7 @@ fn clear_active_site(
     tabs: &SharedTabs,
     servo: &servo::Servo,
     storage: servo::StorageType,
+    retention: &retention::Retention,
 ) {
     let url = tabs.borrow().active().and_then(|view| view.url());
     let Some(url) = url.filter(|url| matches!(url.scheme(), "http" | "https")) else {
@@ -1420,22 +1464,59 @@ fn clear_active_site(
     manager.clear_site_data(&names, storage);
     window.set_privacy_message("Selected data for this site was cleared.".into());
     if window.get_site_data_open() {
-        refresh_site_data(window, servo);
+        refresh_site_data(window, servo, retention);
     }
 }
 
-fn connect_site_data(preview: &Preview, tabs: &SharedTabs, servo: &servo::Servo) {
+fn connect_site_data(
+    preview: &Preview,
+    tabs: &SharedTabs,
+    servo: &servo::Servo,
+    retention: &Rc<RefCell<retention::Retention>>,
+    profile: Option<&std::path::Path>,
+) {
+    if let Some(directory) = profile.map(std::path::Path::to_owned) {
+        let rules = retention.clone();
+        let engine = servo.clone();
+        let window = preview.as_weak();
+        preview.on_toggle_site_retention(move |site| {
+            let Some(window) = window.upgrade() else {
+                return;
+            };
+            let mut rules = rules.borrow_mut();
+            match rules.toggle(&directory, site.as_str()) {
+                Ok(()) => {
+                    let message = if rules.contains(site.as_str()) {
+                        "Cookies and web storage will clear when this profile closes."
+                    } else {
+                        "This site will follow the profile's default retention."
+                    };
+                    window.set_privacy_message(message.into());
+                    refresh_site_data(&window, &engine, &rules);
+                }
+                Err(error) => window.set_privacy_message(error.to_string().into()),
+            }
+        });
+    }
     let engine = servo.clone();
     let active = tabs.clone();
     let window = preview.as_weak();
+    let rules = retention.clone();
     preview.on_clear_site_cookies(move || {
         if let Some(window) = window.upgrade() {
-            clear_active_site(&window, &active, &engine, servo::StorageType::Cookies);
+            clear_active_site(
+                &window,
+                &active,
+                &engine,
+                servo::StorageType::Cookies,
+                &rules.borrow(),
+            );
         }
     });
     let engine = servo.clone();
     let active = tabs.clone();
     let window = preview.as_weak();
+    let rules = retention.clone();
     preview.on_clear_site_storage(move || {
         if let Some(window) = window.upgrade() {
             clear_active_site(
@@ -1443,24 +1524,27 @@ fn connect_site_data(preview: &Preview, tabs: &SharedTabs, servo: &servo::Servo)
                 &active,
                 &engine,
                 servo::StorageType::Local | servo::StorageType::Session,
+                &rules.borrow(),
             );
         }
     });
     let engine = servo.clone();
     let window = preview.as_weak();
+    let rules = retention.clone();
     preview.on_refresh_site_data(move || {
         if let Some(window) = window.upgrade() {
-            refresh_site_data(&window, &engine);
+            refresh_site_data(&window, &engine, &rules.borrow());
         }
     });
     let engine = servo.clone();
     let window = preview.as_weak();
+    let rules = retention.clone();
     preview.on_remove_site_data(move |site| {
         if let Some(window) = window.upgrade() {
             engine
                 .site_data_manager()
                 .clear_site_data(&[site.as_str()], all_site_data());
-            refresh_site_data(&window, &engine);
+            refresh_site_data(&window, &engine, &rules.borrow());
             window.set_privacy_message(
                 "Cookies and web storage cleared for the selected site.".into(),
             );
@@ -1472,18 +1556,21 @@ fn connect_contact_autofill(preview: &Preview, tabs: &SharedTabs, profile: &std:
     preview.set_contact_autofill_available(true);
     let save_path = profile.to_owned();
     let save_window = preview.as_weak();
-    preview.on_save_contact(move |name, email| {
+    preview.on_save_contact(move || {
         let Some(window) = save_window.upgrade() else {
             return;
         };
         let contact = autofill::Contact {
-            name: name.trim().into(),
-            email: email.trim().into(),
+            name: window.get_contact_name().trim().into(),
+            email: window.get_contact_email().trim().into(),
+            telephone: window.get_contact_telephone().trim().into(),
+            street: window.get_contact_street().trim().into(),
+            city: window.get_contact_city().trim().into(),
+            postal_code: window.get_contact_postal_code().trim().into(),
         };
         match contact.save(&save_path) {
             Ok(()) => {
-                window.set_contact_name("".into());
-                window.set_contact_email("".into());
+                window.invoke_reset_contact_editor();
                 window.set_contact_message("Contact saved in Route Vault.".into());
             }
             Err(error) => window.set_contact_message(error.to_string().into()),
@@ -1497,8 +1584,7 @@ fn connect_contact_autofill(preview: &Preview, tabs: &SharedTabs, profile: &std:
                 Ok(()) => "Saved contact deleted.".into(),
                 Err(error) => error.to_string(),
             };
-            window.set_contact_name("".into());
-            window.set_contact_email("".into());
+            window.invoke_reset_contact_editor();
             window.set_contact_message(message.into());
         }
     });
@@ -1919,6 +2005,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             adblocker::AdBlocker::with_rules(String::new())
         }
     };
+    let retention = Rc::new(RefCell::new(
+        profile_directory
+            .as_deref()
+            .map(retention::Retention::load)
+            .transpose()?
+            .unwrap_or_default(),
+    ));
+    purge_retained_sites(&servo, &retention.borrow());
     let ready = Rc::new(FrameReady {
         adblock,
         active: Cell::new(None),
@@ -2088,7 +2182,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             connect_contact_autofill(&preview, &tabs, directory);
         }
     }
-    connect_site_data(&preview, &tabs, &servo);
+    connect_site_data(
+        &preview,
+        &tabs,
+        &servo,
+        &retention,
+        profile_directory.as_deref(),
+    );
     let cookies_servo = servo.clone();
     let cookies_window = preview.as_weak();
     preview.on_clear_cookies(move || {
@@ -2281,8 +2381,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         network_smoke.is_some() && std::env::var("ROUTE_SMOKE_DOWNLOAD").as_deref() == Ok("1");
     let report_startup = smoke && std::env::var("ROUTE_BENCH_STARTUP").as_deref() == Ok("1");
     let mut first_frame_reported = false;
-    let clear_site_smoke =
-        network_smoke.is_some() && std::env::var("ROUTE_SMOKE_CLEAR_SITE").as_deref() == Ok("1");
+    let clear_site_smoke = network_smoke
+        .as_ref()
+        .and_then(|_| std::env::var("ROUTE_SMOKE_CLEAR_SITE").ok());
     let mut smoke_step = SmokeStep::Start;
     let mut observed_frame = None;
 
@@ -2511,7 +2612,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if received_marker == test.expect_failure {
                         return;
                     }
-                    if clear_site_smoke {
+                    if let Some(mode) = clear_site_smoke.as_deref() {
                         preview.invoke_refresh_site_data();
                         assert!(
                             preview
@@ -2519,8 +2620,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 .iter()
                                 .any(|name| name == "127.0.0.1")
                         );
-                        preview.invoke_clear_site_cookies();
-                        preview.invoke_clear_site_storage();
+                        if mode == "exit" {
+                            preview.invoke_toggle_site_retention("127.0.0.1".into());
+                            assert!(
+                                preview
+                                    .get_site_purge_on_exit()
+                                    .iter()
+                                    .any(|enabled| enabled)
+                            );
+                        } else {
+                            preview.invoke_clear_site_cookies();
+                            preview.invoke_clear_site_storage();
+                        }
                     }
                     SmokeStep::Complete
                 }
@@ -2796,6 +2907,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     closing_downloads.borrow_mut().shutdown();
+    purge_retained_sites(&shutdown_cookies, &retention.borrow());
     if clear_cookies_on_exit.get() {
         shutdown_cookies.site_data_manager().clear_cookies(None);
     }

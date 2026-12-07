@@ -231,7 +231,7 @@ def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False, se
         env["ROUTE_SMOKE_EVENT_DRIVEN"] = "1"
 
     if clear_site:
-        env["ROUTE_SMOKE_CLEAR_SITE"] = "1"
+        env["ROUTE_SMOKE_CLEAR_SITE"] = "1" if clear_site is True else clear_site
 
     mode = "--smoke-network-failure" if fail else "--smoke-network"
     subprocess.run([exe, mode, url], env=env, check=True, timeout=45)
@@ -275,6 +275,15 @@ def main(exe, openssl):
             browser(exe, http_url + "/site-data-check", work, profile="site-data")
             check(origin.requests[-2:] == [("/site-data-clear", PROFILE_COOKIE), ("/site-data-check", "")],
                   "Privacy Center cleared the active site's cookies and local storage")
+
+            browser(exe, http_url + "/seed", work, profile="site-retention")
+            browser(exe, http_url + "/site-data-clear", work, profile="site-retention", clear_site="exit")
+            rules = work / "ROUTE Browser" / "profiles" / "profile-site-retention" / "clear-site-data-on-exit.txt"
+            check(rules.read_text(encoding="utf-8").splitlines() == ["127.0.0.1"],
+                  "site retention choice was saved")
+            browser(exe, http_url + "/site-data-check", work, profile="site-retention")
+            check(origin.requests[-2:] == [("/site-data-clear", PROFILE_COOKIE), ("/site-data-check", "")],
+                  "per-site retention rule cleared cookies and local storage across restart")
 
             ephemeral = work / "ROUTE Browser" / "profiles" / "profile-clear-on-exit"
             ephemeral.mkdir(parents=True)
