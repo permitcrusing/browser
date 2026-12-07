@@ -41,6 +41,50 @@ use slint::winit_030::{EventResult as WinitEventResult, WinitWindowAccessor, win
 
 slint::slint! {
     import { Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView } from "std-widgets.slint";
+    component RouteMark inherits Rectangle {
+        in property <color> ink;
+        Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: 88;
+            viewbox-height: 40;
+            stroke: root.ink;
+            stroke-width: 4px;
+            stroke-line-cap: round;
+            commands: "M 12 29 C 47 29 38 11 76 11";
+        }
+        Rectangle {
+            width: parent.width * 0.19;
+            height: self.width;
+            border-radius: self.width / 2;
+            x: parent.width * 12 / 88 - self.width / 2;
+            y: parent.height * 29 / 40 - self.height / 2;
+            background: root.ink;
+        }
+        Rectangle {
+            width: parent.width * 0.19;
+            height: self.width;
+            border-radius: self.width / 2;
+            x: parent.width * 76 / 88 - self.width / 2;
+            y: parent.height * 11 / 40 - self.height / 2;
+            background: root.ink;
+        }
+    }
+
+    component SearchMark inherits Rectangle {
+        in property <color> ink;
+        Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: 20;
+            viewbox-height: 20;
+            stroke: root.ink;
+            stroke-line-cap: round;
+            stroke-width: 1.7px;
+            commands: "M 13 13 L 18 18 M 15 9 A 6 6 0 1 1 3 9 A 6 6 0 1 1 15 9";
+        }
+    }
+
     component ChromeButton inherits Rectangle {
         in property <string> label;
         in property <bool> enabled: true;
@@ -86,7 +130,12 @@ slint::slint! {
     export component Preview inherits Window {
         in-out property <int> appearance;
         in property <bool> system-dark;
-        in property <string> connection-mode: "Direct connection";
+        in property <string> connection-mode: "Direct";
+        private property <string> profile-status:
+            (root.private-window ? "Private" : (root.current-profile == "default" ? "Personal" : root.current-profile))
+            + " · " + root.connection-mode;
+        private property <color> omnibox: root.dark ? #393a3c : #e9e9eb;
+        private property <bool> chrome-menu-open;
         out property <bool> dark: root.appearance == 2 || (root.appearance == 0 && root.system-dark);
         private property <color> chrome: root.dark ? #202020 : #f0f0ef;
         private property <color> field: root.dark ? #171717 : #fafaf9;
@@ -162,6 +211,14 @@ slint::slint! {
         callback cycle-tab(int);
         callback numbered-tab(string);
         callback open-profile(string);
+        public function focus-start() {
+            if root.new-tab-page {
+                start-address.focus();
+                start-address.select-all();
+            } else {
+                root.focus-address();
+            }
+        }
         public function focus-address() {
             address-field.focus();
             address-field.select-all();
@@ -181,7 +238,7 @@ slint::slint! {
         callback page-focus(bool);
         callback page-key(KeyEvent, bool);
 
-        init => { root.update-widget-theme(); address-field.focus(); }
+        init => { root.update-widget-theme(); }
         changed active-tab => {
             let item-x = root.active-tab * 144px;
             let scroll-x = -strip.viewport-x;
@@ -261,27 +318,44 @@ slint::slint! {
                     padding-left: 12px;
                     padding-right: 12px;
                     spacing: 5px;
-                    Text {
-                        text: "ROUTE";
-                        color: root.ink;
-                        font-weight: 700;
-                        vertical-alignment: center;
+                    RouteMark {
+                        width: 43px;
+                        height: 20px;
+                        ink: root.quiet;
                     }
                     strip := ScrollView {
                         height: 42px;
+                        min-width: 80px;
+                        preferred-width: max(144px, root.tab-labels.length * 144px);
+                        max-width: max(144px, root.tab-labels.length * 144px);
+                        horizontal-stretch: 0;
                         vertical-stretch: 0;
                         vertical-scrollbar-policy: always-off;
                         viewport-width: max(self.visible-width, root.tab-labels.length * 144px);
                         viewport-height: self.visible-height;
-                        for label[index] in root.tab-labels: ChromeButton {
+                        for label[index] in root.tab-labels: Rectangle {
                             x: index * 144px;
                             y: 6px;
                             width: 140px;
-                            label: label;
-                            ink: index == root.active-tab ? root.ink : root.quiet;
-                            fill: root.selected;
-                            selected: index == root.active-tab;
-                            clicked => { root.select-tab(index); }
+                            height: 32px;
+                            background: index == root.active-tab ? root.selected : transparent;
+                            border-radius: 9px;
+                            ChromeButton {
+                                width: parent.width - (index == root.active-tab ? 28px : 0px);
+                                label: label;
+                                ink: index == root.active-tab ? root.ink : root.quiet;
+                                fill: root.selected;
+                                clicked => { root.select-tab(index); }
+                            }
+                            if index == root.active-tab: ChromeButton {
+                                x: parent.width - 28px;
+                                width: 28px;
+                                label: "×";
+                                accessible-label: "Close active tab";
+                                ink: root.ink;
+                                fill: root.selected;
+                                clicked => { root.close-tab(); }
+                            }
                         }
                     }
                     new-tab-button := ChromeButton {
@@ -291,18 +365,14 @@ slint::slint! {
                         fill: root.selected;
                         clicked => { root.new-tab(); }
                     }
+                    Rectangle { horizontal-stretch: 1; }
                     ChromeButton {
-                        label: "×";
-                        accessible-label: "Close tab";
+                        label: "⋯";
+                        accessible-label: "Browser menu";
                         ink: root.ink;
                         fill: root.selected;
-                        clicked => { root.close-tab(); }
-                    }
-                    ComboBox {
-                        width: 103px;
-                        model: ["System", "Light", "Dark"];
-                        current-index: root.appearance;
-                        selected(_) => { root.choose-appearance(self.current-index); }
+                        selected: root.chrome-menu-open;
+                        clicked => { root.chrome-menu-open = !root.chrome-menu-open; }
                     }
                 }
                 HorizontalLayout {
@@ -333,34 +403,31 @@ slint::slint! {
                         fill: root.selected;
                         clicked => { root.reload(); }
                     }
-                    ChromeButton {
-                        label: "Privacy";
-                        ink: root.ink;
-                        fill: root.selected;
-                        selected: root.privacy-open;
-                        clicked => {
-                            root.privacy-open = !root.privacy-open;
-                            if root.privacy-open { root.inspector-open = false; root.downloads-open = false; }
-                        }
-                    }
                     Rectangle {
                         height: 32px;
                         horizontal-stretch: 1;
-                        border-radius: 6px;
-                        background: root.field;
+                        border-radius: self.height / 2;
+                        background: root.omnibox;
+                        SearchMark {
+                            x: 10px;
+                            y: (parent.height - 18px) / 2;
+                            width: 18px;
+                            height: 18px;
+                            ink: root.quiet;
+                        }
                         border-width: address-field.has-focus ? 1px : 0px;
                         border-color: root.quiet;
                         Text {
-                            x: 9px;
+                            x: 34px;
                             height: parent.height;
-                            text: "example.com";
+                            text: "Search or enter an address";
                             visible: root.address == "";
                             color: root.quiet;
                             vertical-alignment: center;
                         }
                         address-field := TextInput {
-                            x: 9px;
-                            width: parent.width - 18px;
+                            x: 34px;
+                            width: parent.width - 46px;
                             height: parent.height;
                             text <=> root.address;
                             color: root.ink;
@@ -372,21 +439,36 @@ slint::slint! {
                             accepted => { root.navigate(self.text); }
                         }
                     }
+                }
+                if root.chrome-menu-open: HorizontalLayout {
+                    padding: 8px;
+                    spacing: 6px;
+                    Rectangle { horizontal-stretch: 1; }
                     ChromeButton {
-                        label: "Go";
+                        label: "Privacy";
                         ink: root.ink;
                         fill: root.selected;
-                        clicked => { root.navigate(root.address); }
+                        clicked => {
+                            root.chrome-menu-open = false;
+                            root.privacy-open = !root.privacy-open;
+                            if root.privacy-open { root.inspector-open = false; root.downloads-open = false; }
+                        }
                     }
                     ChromeButton {
                         label: "Downloads";
                         ink: root.ink;
                         fill: root.selected;
-                        selected: root.downloads-open;
                         clicked => {
+                            root.chrome-menu-open = false;
                             root.downloads-open = !root.downloads-open;
                             if root.downloads-open { root.privacy-open = false; root.inspector-open = false; }
                         }
+                    }
+                    ComboBox {
+                        width: 103px;
+                        model: ["System", "Light", "Dark"];
+                        current-index: root.appearance;
+                        selected(_) => { root.choose-appearance(self.current-index); }
                     }
                 }
                 if root.navigation-error != "": Text {
@@ -623,28 +705,73 @@ slint::slint! {
                             }
                         }
                     }
-                    if root.new-tab-page: Rectangle {
+                    Rectangle {
+                        visible: root.new-tab-page;
                         width: parent.width;
                         height: parent.height;
-                        background: root.dark ? #181818 : #f7f7f5;
-                        VerticalLayout {
+                        background: root.dark ? #202021 : #f7f7f8;
+                        RouteMark {
                             x: (parent.width - self.width) / 2;
-                            y: (parent.height - self.height) / 2;
-                            alignment: center;
-                            spacing: 15px;
-                            Text {
-                                text: "ROUTE";
-                                color: root.ink;
-                                font-size: 41px;
-                                font-weight: 700;
-                                horizontal-alignment: center;
+                            y: start-box.y - self.height - 25px;
+                            width: 86px;
+                            height: 40px;
+                            ink: root.quiet;
+                        }
+                        start-box := Rectangle {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2 - 5px;
+                            width: min(546px, parent.width - 48px);
+                            height: 48px;
+                            border-radius: self.height / 2;
+                            background: root.omnibox;
+                            border-width: start-address.has-focus ? 1px : 0px;
+                            border-color: root.quiet;
+                            SearchMark {
+                                x: 17px;
+                                y: (parent.height - 20px) / 2;
+                                width: 20px;
+                                height: 20px;
+                                ink: root.quiet;
                             }
-                            ChromeButton {
-                                label: "Enter a web address";
-                                ink: root.ink;
-                                fill: root.selected;
-                                selected: true;
-                                clicked => { root.focus-address(); }
+                            Text {
+                                x: 48px;
+                                height: parent.height;
+                                text: "Search or enter an address";
+                                visible: root.address == "";
+                                color: root.quiet;
+                                vertical-alignment: center;
+                                font-size: 15px;
+                            }
+                            start-address := TextInput {
+                                x: 48px;
+                                width: parent.width - 64px;
+                                height: parent.height;
+                                enabled: root.new-tab-page;
+                                text <=> root.address;
+                                color: root.ink;
+                                selection-background-color: root.ink;
+                                selection-foreground-color: root.field;
+                                vertical-alignment: center;
+                                single-line: true;
+                                font-size: 15px;
+                                accessible-label: "Search or enter an address";
+                                accepted => { root.navigate(self.text); }
+                            }
+                        }
+                        ChromeButton {
+                            x: (parent.width - self.width) / 2;
+                            y: start-box.y + start-box.height + 26px;
+                            width: min(250px, max(172px, self.min-width));
+                            height: 38px;
+                            label: root.profile-status + "  ⌄";
+                            accessible-label: "Profile and connection settings";
+                            ink: root.ink;
+                            fill: root.omnibox;
+                            selected: true;
+                            border-radius: self.height / 2;
+                            clicked => {
+                                root.privacy-open = !root.privacy-open;
+                                if root.privacy-open { root.inspector-open = false; root.downloads-open = false; }
                             }
                         }
                     }
@@ -655,7 +782,7 @@ slint::slint! {
                     padding-right: 8px;
                     height: 31px;
                     Text {
-                        text: (root.private-window ? "Private" : root.current-profile) + " · " + root.connection-mode;
+                        text: root.profile-status;
                         color: root.quiet;
                         vertical-alignment: center;
                         horizontal-stretch: 1;
@@ -1842,7 +1969,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             previous
         };
         show_active(&window, &new_tab_tabs, &new_tab_ready, previous);
-        window.invoke_focus_address();
+        window.invoke_focus_start();
     });
 
     let select_tabs = tabs.clone();
@@ -1921,8 +2048,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let Some(window) = navigation_window.upgrade() else {
             return;
         };
-        let Some(url) = web_address(address.as_str()) else {
-            window.set_navigation_error("Enter a domain or an HTTP(S) address.".into());
+        let Some(url) = address::address_or_search(address.as_str()) else {
+            window.set_navigation_error("Enter an HTTP(S) address or a search query.".into());
             return;
         };
         window.set_navigation_error("".into());
@@ -2196,7 +2323,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if tabs_smoke {
                         preview.set_inspector_open(true);
                     }
-                    preview.invoke_navigate("route.invalid/smoke".into());
+                    preview.invoke_focus_start();
+                    for key in "route.invalid/smoke".chars() {
+                        smoke_key(&preview, key.to_string().into());
+                    }
+                    smoke_key(&preview, slint::platform::Key::Return.into());
                     SmokeStep::Destination
                 }
                 SmokeStep::Start if start_page => SmokeStep::Complete,
@@ -2409,6 +2540,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     preview.show()?;
+    preview.invoke_focus_start();
     if resize_smoke {
         preview
             .window()

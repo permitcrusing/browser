@@ -43,9 +43,40 @@ pub fn web_address(input: &str) -> Option<Url> {
     }
 }
 
+/// Search is sent only after the user submits a query. Preserve rejected URL-like input.
+pub fn address_or_search(input: &str) -> Option<Url> {
+    if let Some(url) = web_address(input) {
+        return Some(url);
+    }
+    let input = input.trim();
+    if input.is_empty()
+        || input.len() > 2048
+        || input.chars().any(char::is_control)
+        || input.contains([':', '/', '\\', '@'])
+    {
+        return None;
+    }
+    let mut url = Url::parse("https://duckduckgo.com/").expect("fixed search URL");
+    url.query_pairs_mut().append_pair("q", input);
+    Some(url)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::web_address;
+    use super::{address_or_search, web_address};
+
+    #[test]
+    fn search_encodes_the_query_and_keeps_urls_out_of_search() {
+        let query = address_or_search("Rust & Servo").unwrap();
+        assert_eq!(query.host_str(), Some("duckduckgo.com"));
+        assert_eq!(query.query_pairs().next().unwrap().1, "Rust & Servo");
+        assert_eq!(
+            address_or_search("example.org").unwrap().as_str(),
+            "https://example.org/"
+        );
+        assert!(address_or_search("https://user:pass@example.org/").is_none());
+        assert!(address_or_search("file:///private").is_none());
+    }
 
     #[test]
     fn keeps_an_explicit_http_or_https_scheme() {
