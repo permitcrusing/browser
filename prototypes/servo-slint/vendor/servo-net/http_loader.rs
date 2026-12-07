@@ -888,6 +888,7 @@ pub(crate) async fn http_fetch(
     done_chan: &mut DoneChannel,
     context: &FetchContext,
 ) -> Response {
+    let route_started = std::time::Instant::now();
     // This is a new async fetch, reset the channel we are waiting on
     *done_chan = None;
     // Step 1. Let request be fetchParams’s request.
@@ -1052,6 +1053,11 @@ pub(crate) async fn http_fetch(
                 }
             },
             RedirectMode::Follow => {
+                if location_url_for_response(&response, request.current_url().fragment())
+                    .is_some_and(|location| location.is_ok())
+                {
+                    crate::route_observer::report(request, &response, route_started);
+                }
                 // TODO Step 6.3."follow".1. Run the WebDriver BiDi response completed steps with
                 // request and response.
                 // set back to default

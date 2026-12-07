@@ -864,6 +864,7 @@ impl CoreResourceManager {
 
             match res_init_ {
                 Some(res_init) => {
+                    let route_started = std::time::Instant::now();
                     let response = Response::from_init(res_init, timing_type);
 
                     let timing = ResourceFetchTiming::new(request.timing_type()).into();
@@ -879,6 +880,7 @@ impl CoreResourceManager {
                         &context,
                     )
                     .await;
+                    crate::route_observer::report(&fetch_params.request, &response, route_started);
                     if transfers_request_body_stream_to_later_manual_redirect(
                         &fetch_params.request,
                         &response,

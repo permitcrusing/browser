@@ -40,7 +40,7 @@ pub fn install(
             let Some(tab) = request.target_webview_id else {
                 return;
             };
-            let url = request.url();
+            let url = request.current_url();
             if !matches!(url.scheme(), "http" | "https") {
                 return;
             }

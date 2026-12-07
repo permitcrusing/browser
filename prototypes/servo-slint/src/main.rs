@@ -2962,7 +2962,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 SmokeStep::Network if ready.smoke_saw_loading.get() && !preview.get_loading() => {
                     let test = network_smoke.as_ref().expect("network smoke step");
-                    if address != test.url.as_str() {
+                    let redirect_fixture = test.url.path() == "/inspector-redirect";
+                    let expected_address = if redirect_fixture {
+                        test.url
+                            .join("/inspector?private=token")
+                            .expect("test redirect target")
+                    } else {
+                        test.url.clone()
+                    };
+                    if address != expected_address.as_str() {
                         return;
                     }
                     let record =
@@ -2979,18 +2987,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }) {
                         return;
                     }
-                    if test.url.path() == "/inspector" {
-                        let prefix = format!(
-                            "GET  {}  · Resource · HTTP 404 · ",
-                            test.url.origin().ascii_serialization()
-                        );
-                        if !preview.get_request_rows().iter().any(|row| {
-                            row.strip_prefix(&prefix)
-                                .and_then(|tail| tail.strip_suffix(" ms"))
-                                .is_some_and(|elapsed| elapsed.parse::<u128>().is_ok())
-                        }) {
-                            return;
+                    if redirect_fixture {
+                        let origin = test.url.origin().ascii_serialization();
+                        let rows = preview.get_request_rows();
+                        for result in [
+                            "Page · Redirect · HTTP 302",
+                            "Resource · Redirect · HTTP 302",
+                            "Resource · HTTP 404",
+                        ] {
+                            let prefix = format!("GET  {origin}  · {result} · ");
+                            if !rows.iter().any(|row| {
+                                row.strip_prefix(&prefix)
+                                    .and_then(|tail| tail.strip_suffix(" ms"))
+                                    .is_some_and(|elapsed| elapsed.parse::<u128>().is_ok())
+                            }) {
+                                return;
+                            }
                         }
+                        assert!(!rows.iter().any(|row| row.contains("private=token")));
                     }
                     let received_marker = pixel == Some([0, 128, 0, 255]);
                     if received_marker == test.expect_failure {

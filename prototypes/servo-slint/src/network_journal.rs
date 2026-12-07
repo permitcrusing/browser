@@ -25,11 +25,16 @@ impl NetworkJournal {
 
     pub fn record_fetch(&mut self, fetch: net::route_observer::CompletedFetch) {
         let kind = if fetch.page { "Page" } else { "Resource" };
+        let redirect = if matches!(fetch.status, Some(301 | 302 | 303 | 307 | 308)) {
+            " · Redirect"
+        } else {
+            ""
+        };
         let status = fetch
             .status
             .map_or_else(|| "No HTTP response".into(), |code| format!("HTTP {code}"));
         let row = format!(
-            "{}  {}  · {kind} · {status} · {} ms",
+            "{}  {}  · {kind}{redirect} · {status} · {} ms",
             fetch.method,
             fetch.origin,
             fetch.elapsed.as_millis()

@@ -25,6 +25,12 @@ class Origin(http.server.BaseHTTPRequestHandler):
         cookie = self.headers.get("Cookie", "")
         path = urlsplit(self.path).path
         self.server.requests.append((path, cookie))
+        if path in ("/inspector-redirect", "/inspector-resource-redirect"):
+            self.send_response(302)
+            location = "/inspector" if path == "/inspector-redirect" else "/inspector-missing"
+            self.send_header("Location", location + "?private=token")
+            self.end_headers()
+            return
         if path == "/inspector-missing":
             self.send_error(404)
             return
@@ -81,7 +87,7 @@ class Origin(http.server.BaseHTTPRequestHandler):
         if path == "/inspector":
             body = b"""<!doctype html><body style="background:navy">
 <script>
-fetch('/inspector-missing?private=token').then(response => {
+fetch('/inspector-resource-redirect').then(response => {
     if (response.status === 404) document.body.style.background = 'green';
 });
 </script>"""
@@ -281,9 +287,11 @@ def main(exe, openssl):
             http_url = f"http://127.0.0.1:{origin.server_port}"
             browser(exe, http_url + "/http", work, event_driven=True)
             check(origin.requests == [("/http", "")], "Servo completed HTTP navigation without a polling timer")
-            browser(exe, http_url + "/inspector", work, event_driven=True)
-            check(origin.requests[-2:] == [("/inspector", ""), ("/inspector-missing", "")],
-                  "Inspector recorded a 200 page and 404 subresource")
+            browser(exe, http_url + "/inspector-redirect", work, event_driven=True)
+            check(origin.requests[-4:] == [
+                ("/inspector-redirect", ""), ("/inspector", ""),
+                ("/inspector-resource-redirect", ""), ("/inspector-missing", ""),
+            ], "Inspector recorded both 302 redirects, the 200 page and 404 subresource")
 
             browser(exe, http_url + "/http", work, profile="appearance", appearance="save")
             browser(exe, http_url + "/http", work, profile="appearance", appearance="restore")
