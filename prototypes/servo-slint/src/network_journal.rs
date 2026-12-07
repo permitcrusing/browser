@@ -36,6 +36,7 @@ impl Outcome {
 }
 
 struct Entry {
+    origin: String,
     label: String,
     outcome: Outcome,
 }
@@ -45,8 +46,10 @@ pub struct NetworkJournal(HashMap<WebViewId, VecDeque<Entry>>);
 
 impl NetworkJournal {
     pub fn record_blocked(&mut self, tab: WebViewId, method: &str, url: &Url) {
-        if let Some(label) = blocked_label(method, url) {
-            self.push(tab, label, Outcome::Blocked);
+        if let Some(origin) = http_origin(url) {
+            let method: String = method.chars().take(16).collect();
+            let label = format!("{method}  {origin}  · Blocked");
+            self.push(tab, origin, label, Outcome::Blocked);
         }
     }
 
@@ -67,7 +70,7 @@ impl NetworkJournal {
             fetch.origin,
             fetch.elapsed.as_millis()
         );
-        self.push(fetch.tab, row, outcome);
+        self.push(fetch.tab, fetch.origin, row, outcome);
     }
 
     pub fn record_download(&mut self, tab: WebViewId, update: &crate::downloads::Update) {
@@ -86,23 +89,43 @@ impl NetworkJournal {
             details.elapsed.as_millis(),
             update.result.journal_label()
         );
-        self.push(tab, row, Outcome::from_status(details.status));
+        self.push(
+            tab,
+            details.origin.clone(),
+            row,
+            Outcome::from_status(details.status),
+        );
     }
 
-    fn push(&mut self, tab: WebViewId, label: String, outcome: Outcome) {
-        push_entry(self.0.entry(tab).or_default(), Entry { label, outcome });
+    fn push(&mut self, tab: WebViewId, origin: String, label: String, outcome: Outcome) {
+        push_entry(
+            self.0.entry(tab).or_default(),
+            Entry {
+                origin,
+                label,
+                outcome,
+            },
+        );
     }
 
     pub fn has_entries(&self, tab: WebViewId) -> bool {
         self.0.get(&tab).is_some_and(|entries| !entries.is_empty())
     }
 
-    pub fn entries(&self, tab: WebViewId, outcome: Option<Outcome>) -> impl Iterator<Item = &str> {
+    pub fn entries<'a>(
+        &'a self,
+        tab: WebViewId,
+        outcome: Option<Outcome>,
+        search: &'a str,
+    ) -> impl Iterator<Item = &'a str> {
         self.0
             .get(&tab)
             .into_iter()
             .flatten()
-            .filter(move |entry| outcome.is_none_or(|outcome| entry.outcome == outcome))
+            .filter(move |entry| {
+                outcome.is_none_or(|outcome| entry.outcome == outcome)
+                    && entry.origin.contains(search)
+            })
             .map(|entry| entry.label.as_str())
     }
 
@@ -118,15 +141,8 @@ fn push_entry<T>(entries: &mut VecDeque<T>, entry: T) {
     entries.push_front(entry);
 }
 
-fn blocked_label(method: &str, url: &Url) -> Option<String> {
-    if !matches!(url.scheme(), "http" | "https") {
-        return None;
-    }
-    let method: String = method.chars().take(16).collect();
-    Some(format!(
-        "{method}  {}  · Blocked",
-        url.origin().ascii_serialization()
-    ))
+fn http_origin(url: &Url) -> Option<String> {
+    matches!(url.scheme(), "http" | "https").then(|| url.origin().ascii_serialization())
 }
 
 #[cfg(test)]
@@ -138,11 +154,11 @@ mod tests {
         let url = Url::parse("https://name:secret@example.com:8443/private?token=value#fragment")
             .unwrap();
         assert_eq!(
-            blocked_label("GET", &url).as_deref(),
-            Some("GET  https://example.com:8443  · Blocked")
+            http_origin(&url).as_deref(),
+            Some("https://example.com:8443")
         );
         let data = Url::parse("data:text/html,private").unwrap();
-        assert!(blocked_label("GET", &data).is_none());
+        assert!(http_origin(&data).is_none());
     }
 
     #[test]

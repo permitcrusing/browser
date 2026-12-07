@@ -137,3 +137,5 @@ CI отдельно проверяет прямое воспроизведени
 While Network Inspector is open, it shows completed HTTP(S) fetches for the selected tab. Each entry contains an origin, a status (if available) and elapsed time through completion. Cached responses can appear here. Redirect responses appear as separate rows. For an automatically followed resource redirect, the final fetch duration includes the redirect chain. Requests without a tab are outside this view. The journal stores no paths or query strings.
 
 The inspector filter can show HTTP errors (4xx and 5xx), requests without an HTTP response, redirect responses, or blocked requests. Clear removes the selected tab's entire journal.
+
+Search matches part of a host or origin and combines with the outcome filter. It searches only the recorded scheme, host, and port.

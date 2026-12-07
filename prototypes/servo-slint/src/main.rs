@@ -247,6 +247,8 @@ slint::slint! {
         in property <[string]> request-rows;
         in property <bool> inspector-has-entries;
         in-out property <int> inspector-filter;
+        in-out property <string> inspector-search;
+        changed inspector-search => { root.refresh-inspector(); }
         changed inspector-filter => { root.refresh-inspector(); }
         callback refresh-inspector();
         callback clear-inspector();
@@ -811,6 +813,10 @@ slint::slint! {
                             clicked => { root.clear-inspector(); }
                         }
                     }
+                    LineEdit {
+                        text <=> root.inspector-search;
+                        placeholder-text: "Filter by host or origin";
+                    }
                     if root.request-rows.length == 0: Text {
                         text: root.inspector-has-entries ? "No requests match this filter." : "Requests appear as this tab loads.";
                         vertical-stretch: 1;
@@ -1245,6 +1251,7 @@ impl FrameReady {
         }
         let journal = self.journal.borrow();
         let outcome = network_journal::Outcome::from_filter(preview.get_inspector_filter());
+        let search = preview.get_inspector_search().trim().to_ascii_lowercase();
         preview.set_inspector_has_entries(
             self.active
                 .get()
@@ -1254,7 +1261,7 @@ impl FrameReady {
             .active
             .get()
             .into_iter()
-            .flat_map(|tab| journal.entries(tab, outcome))
+            .flat_map(|tab| journal.entries(tab, outcome, &search))
             .map(SharedString::from)
             .collect();
         preview.set_request_rows(ModelRc::new(VecModel::from(entries)));
@@ -3014,6 +3021,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             assert_eq!(preview.get_request_rows().row_count(), count);
                             assert!(preview.get_inspector_has_entries());
                         }
+                        preview.set_inspector_filter(3);
+                        preview.set_inspector_search(" HTTP://127.0.0.1 ".into());
+                        preview.invoke_refresh_inspector();
+                        assert_eq!(preview.get_request_rows().row_count(), 2);
+                        preview.set_inspector_search("private=token".into());
+                        preview.invoke_refresh_inspector();
+                        assert_eq!(preview.get_request_rows().row_count(), 0);
+                        assert!(preview.get_inspector_has_entries());
+                        preview.set_inspector_search("".into());
                         preview.set_inspector_filter(0);
                         preview.invoke_refresh_inspector();
                     }
