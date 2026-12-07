@@ -139,3 +139,5 @@ While Network Inspector is open, it shows completed HTTP(S) fetches for the sele
 The inspector filter can show HTTP errors (4xx and 5xx), requests without an HTTP response, redirect responses, or blocked requests. Clear removes the selected tab's entire journal.
 
 Search matches part of a host or origin and combines with the outcome filter. It searches only the recorded scheme, host, and port.
+
+Slowest first sorts matching requests by total elapsed time. Rows without a measured duration come last. Turning the option off restores newest first.

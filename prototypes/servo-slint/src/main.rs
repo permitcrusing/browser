@@ -248,6 +248,8 @@ slint::slint! {
         in property <bool> inspector-has-entries;
         in-out property <int> inspector-filter;
         in-out property <string> inspector-search;
+        in-out property <bool> inspector-slowest-first;
+        changed inspector-slowest-first => { root.refresh-inspector(); }
         changed inspector-search => { root.refresh-inspector(); }
         changed inspector-filter => { root.refresh-inspector(); }
         callback refresh-inspector();
@@ -813,9 +815,17 @@ slint::slint! {
                             clicked => { root.clear-inspector(); }
                         }
                     }
-                    LineEdit {
-                        text <=> root.inspector-search;
-                        placeholder-text: "Filter by host or origin";
+                    HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit {
+                            text <=> root.inspector-search;
+                            placeholder-text: "Filter by host or origin";
+                            horizontal-stretch: 1;
+                        }
+                        CheckBox {
+                            text: "Slowest first";
+                            checked <=> root.inspector-slowest-first;
+                        }
                     }
                     if root.request-rows.length == 0: Text {
                         text: root.inspector-has-entries ? "No requests match this filter." : "Requests appear as this tab loads.";
@@ -1261,7 +1271,9 @@ impl FrameReady {
             .active
             .get()
             .into_iter()
-            .flat_map(|tab| journal.entries(tab, outcome, &search))
+            .flat_map(|tab| {
+                journal.entries(tab, outcome, &search, preview.get_inspector_slowest_first())
+            })
             .map(SharedString::from)
             .collect();
         preview.set_request_rows(ModelRc::new(VecModel::from(entries)));
@@ -3031,6 +3043,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         assert!(preview.get_inspector_has_entries());
                         preview.set_inspector_search("".into());
                         preview.set_inspector_filter(0);
+                        preview.set_inspector_slowest_first(true);
+                        preview.invoke_refresh_inspector();
+                        let timings: Vec<u128> = preview
+                            .get_request_rows()
+                            .iter()
+                            .filter_map(|row| {
+                                row.rsplit_once(" · ")
+                                    .and_then(|(_, tail)| tail.strip_suffix(" ms"))
+                                    .and_then(|value| value.parse().ok())
+                            })
+                            .collect();
+                        assert!(timings.len() >= 4);
+                        assert!(timings.windows(2).all(|pair| pair[0] >= pair[1]));
+                        preview.set_inspector_slowest_first(false);
                         preview.invoke_refresh_inspector();
                     }
                     let received_marker = pixel == Some([0, 128, 0, 255]);

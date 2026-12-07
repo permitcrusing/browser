@@ -1,4 +1,6 @@
+use std::cmp::Reverse;
 use std::collections::{HashMap, VecDeque};
+use std::time::Duration;
 
 use servo::WebViewId;
 use url::Url;
@@ -39,6 +41,7 @@ struct Entry {
     origin: String,
     label: String,
     outcome: Outcome,
+    elapsed: Option<Duration>,
 }
 
 #[derive(Default)]
@@ -49,7 +52,7 @@ impl NetworkJournal {
         if let Some(origin) = http_origin(url) {
             let method: String = method.chars().take(16).collect();
             let label = format!("{method}  {origin}  · Blocked");
-            self.push(tab, origin, label, Outcome::Blocked);
+            self.push(tab, origin, label, Outcome::Blocked, None);
         }
     }
 
@@ -70,7 +73,7 @@ impl NetworkJournal {
             fetch.origin,
             fetch.elapsed.as_millis()
         );
-        self.push(fetch.tab, fetch.origin, row, outcome);
+        self.push(fetch.tab, fetch.origin, row, outcome, Some(fetch.elapsed));
     }
 
     pub fn record_download(&mut self, tab: WebViewId, update: &crate::downloads::Update) {
@@ -94,16 +97,25 @@ impl NetworkJournal {
             details.origin.clone(),
             row,
             Outcome::from_status(details.status),
+            Some(details.elapsed),
         );
     }
 
-    fn push(&mut self, tab: WebViewId, origin: String, label: String, outcome: Outcome) {
+    fn push(
+        &mut self,
+        tab: WebViewId,
+        origin: String,
+        label: String,
+        outcome: Outcome,
+        elapsed: Option<Duration>,
+    ) {
         push_entry(
             self.0.entry(tab).or_default(),
             Entry {
                 origin,
                 label,
                 outcome,
+                elapsed,
             },
         );
     }
@@ -116,17 +128,17 @@ impl NetworkJournal {
         &'a self,
         tab: WebViewId,
         outcome: Option<Outcome>,
-        search: &'a str,
-    ) -> impl Iterator<Item = &'a str> {
-        self.0
-            .get(&tab)
-            .into_iter()
-            .flatten()
-            .filter(move |entry| {
-                outcome.is_none_or(|outcome| entry.outcome == outcome)
-                    && entry.origin.contains(search)
-            })
-            .map(|entry| entry.label.as_str())
+        search: &str,
+        slowest_first: bool,
+    ) -> impl Iterator<Item = &'a str> + use<'a> {
+        let entries = self.0.get(&tab).into_iter().flatten().filter(move |entry| {
+            outcome.is_none_or(|outcome| entry.outcome == outcome) && entry.origin.contains(search)
+        });
+        let mut entries: Vec<_> = entries.collect();
+        if slowest_first {
+            entries.sort_by_key(|entry| Reverse(entry.elapsed));
+        }
+        entries.into_iter().map(|entry| entry.label.as_str())
     }
 
     pub fn clear(&mut self, tab: WebViewId) {
