@@ -20,6 +20,7 @@ pub mod http_loader;
 pub mod image_cache;
 pub mod local_directory_listing;
 pub mod route_observer;
+pub mod route_policy;
 pub mod protocols;
 pub mod request_interceptor;
 pub mod resource_thread;

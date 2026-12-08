@@ -1560,13 +1560,15 @@ async fn http_network_or_cache_fetch(
     // TODO some of this step can't be implemented yet
     if include_credentials {
         // Substep 1
-        // TODO http://mxr.mozilla.org/servo/source/components/net/http_loader.rs#504
-        // XXXManishearth http_loader has block_cookies: support content blocking here too
-        set_request_cookies(
-            &current_url,
-            &mut http_request.headers,
-            &context.state.cookie_jar,
-        );
+        if crate::route_policy::permits_network_cookies(http_request) {
+            set_request_cookies(
+                &current_url,
+                &mut http_request.headers,
+                &context.state.cookie_jar,
+            );
+        } else {
+            http_request.headers.remove(header::COOKIE);
+        }
         // Substep 2
         if !http_request.headers.contains_key(header::AUTHORIZATION) {
             // Substep 3
@@ -2481,7 +2483,7 @@ async fn http_network_fetch(
 
     // TODO this step isn't possible yet
     // Step 15
-    if credentials_flag {
+    if credentials_flag && crate::route_policy::permits_network_cookies(&fetch_params.request) {
         set_cookies_from_headers(&url, &response.headers, &context.state.cookie_jar);
     }
     context

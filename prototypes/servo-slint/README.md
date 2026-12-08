@@ -143,3 +143,23 @@ Search matches part of a host or origin and combines with the outcome filter. It
 Slowest first sorts matching requests by total elapsed time. Rows without a measured duration come last. Turning the option off restores newest first.
 
 Pause freezes the existing journal while navigation and downloads continue. Search and filters remain usable. Resume records later outcomes without restoring entries skipped during the pause.
+
+### Network cookie restriction and proxy limits
+
+Named profiles can enable **Restrict third-party network cookies** in Privacy
+Center. Top-level HTTP navigation can still establish a first-party session.
+Other requests can exchange network cookies only when Servo supplies a
+non-nested same-site client. Nested or unknown clients are restricted, even for
+some same-site resources. The policy covers HTTP and WebSocket handshakes.
+JavaScript cookie APIs still use Servo's separate script-side cookie path.
+
+With a configured profile proxy, an HTTP(S) connector that cannot match a
+proxy fails instead of dialing the origin. WebSocket connections in these
+profiles use an HTTP CONNECT tunnel through the same proxy. Ordinary profiles
+continue to connect directly. These are connector guarantees. Operating-system
+enforcement for every process and network path remains pending.
+
+Servo 0.8 forwards the permission feature and the top-level webview ID, but
+does not identify the requesting frame's security origin. Route continues
+to deny these requests. Trustworthy per-site grants require extending the
+engine permission messages at their script-side call sites.

@@ -647,6 +647,11 @@ impl Service<Destination> for ProxyConnector {
                 .map_err(|error| ConnectionError::ProxyError(BoxError::from(error)));
                 Box::pin(final_tunnel)
             },
+            None if crate::route_policy::require_proxy_connector() => Box::pin(async {
+                Err(ConnectionError::ProxyError(Box::new(io::Error::other(
+                    "The profile requires a proxy, but no proxy matched the destination",
+                ))))
+            }),
             None => Box::pin(
                 self.client
                     .call(req)
@@ -654,6 +659,14 @@ impl Service<Destination> for ProxyConnector {
             ),
         }
     }
+}
+
+pub(crate) async fn connect_proxied_websocket(uri: Destination) -> io::Result<TcpStream> {
+    ProxyConnector::new()
+        .call(uri)
+        .await
+        .map(TokioIo::into_inner)
+        .map_err(io::Error::other)
 }
 
 pub type ServoClient = Client<InstrumentedConnector<ProxyConnector>, BoxedBody>;

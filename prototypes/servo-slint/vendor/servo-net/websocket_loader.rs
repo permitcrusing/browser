@@ -125,6 +125,7 @@ fn process_ws_response(
     response: &Response,
     resource_url: &ServoUrl,
     protocols: &[String],
+    permits_cookies: bool,
 ) -> Result<Option<String>, Error> {
     trace!("processing websocket http response for {}", resource_url);
     let mut protocol_in_use = None;
@@ -138,18 +139,20 @@ fn process_ws_response(
         protocol_in_use = Some(protocol_name.to_string());
     }
 
-    let mut jar = http_state.cookie_jar.write();
-    // TODO(eijebong): Replace thise once typed headers settled on a cookie impl
-    for cookie in response.headers().get_all(header::SET_COOKIE) {
-        let cookie_bytes = cookie.as_bytes();
-        if !ServoCookie::is_valid_name_or_value(cookie_bytes) {
-            continue;
-        }
-        if let Ok(s) = std::str::from_utf8(cookie_bytes) &&
-            let Some(cookie) =
-                ServoCookie::from_cookie_string(s, resource_url, CookieSource::HTTP)
-        {
-            jar.push(cookie, resource_url, CookieSource::HTTP);
+    if permits_cookies {
+        let mut jar = http_state.cookie_jar.write();
+        // TODO(eijebong): Replace thise once typed headers settled on a cookie impl
+        for cookie in response.headers().get_all(header::SET_COOKIE) {
+            let cookie_bytes = cookie.as_bytes();
+            if !ServoCookie::is_valid_name_or_value(cookie_bytes) {
+                continue;
+            }
+            if let Ok(s) = std::str::from_utf8(cookie_bytes) &&
+                let Some(cookie) =
+                    ServoCookie::from_cookie_string(s, resource_url, CookieSource::HTTP)
+            {
+                jar.push(cookie, resource_url, CookieSource::HTTP);
+            }
         }
     }
 
@@ -329,8 +332,15 @@ pub(crate) async fn start_websocket(
         .port_or_known_default()
         .ok_or_else(|| Error::Url(UrlError::UnableToConnect("Unknown port".into())))?;
 
-    let try_socket = TcpStream::connect((&*domain.to_string(), port)).await;
-    let socket = try_socket.map_err(Error::Io)?;
+    let socket = if crate::route_policy::require_proxy_connector() {
+        let uri = url.as_str().parse().map_err(|error| {
+            Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidInput, error))
+        })?;
+        crate::connector::connect_proxied_websocket(uri).await
+    } else {
+        TcpStream::connect((&*domain.to_string(), port)).await
+    }
+    .map_err(Error::Io)?;
     let connector = TlsConnector::from(Arc::new(tls_config));
 
     // TODO(pylbrecht): move request conversion to a separate function
@@ -340,7 +350,11 @@ pub(crate) async fn start_websocket(
     }
     let mut builder =
         ClientRequestBuilder::new(original_url.as_str().parse().expect("unable to parse URI"));
+    let permits_cookies = crate::route_policy::permits_network_cookies(client);
     for (key, value) in client.headers.iter() {
+        if key == header::COOKIE && !permits_cookies {
+            continue;
+        }
         builder = builder.with_header(
             key.as_str(),
             value
@@ -352,7 +366,7 @@ pub(crate) async fn start_websocket(
     let (stream, response) =
         client_async_tls_with_connector_and_config(builder, socket, Some(connector), None).await?;
 
-    let protocol_in_use = process_ws_response(&http_state, &response, &url, protocols)?;
+    let protocol_in_use = process_ws_response(&http_state, &response, &url, protocols, permits_cookies)?;
 
     if !initiated_close.load(Ordering::SeqCst) {
         if resource_event_sender

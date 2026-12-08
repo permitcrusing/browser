@@ -92,7 +92,11 @@ fn remove_if_present(path: &Path) -> io::Result<()> {
 }
 
 pub fn set_clear_cookies_on_exit(directory: &Path, enabled: bool) -> io::Result<()> {
-    let path = directory.join("clear-cookies-on-exit");
+    set_marker(directory, "clear-cookies-on-exit", enabled)
+}
+
+pub(crate) fn set_marker(directory: &Path, name: &str, enabled: bool) -> io::Result<()> {
+    let path = directory.join(name);
     if enabled {
         File::create(path).map(drop)
     } else {

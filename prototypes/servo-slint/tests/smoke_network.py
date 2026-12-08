@@ -63,6 +63,9 @@ class Origin(http.server.BaseHTTPRequestHandler):
             "/proxy-down": "",
             "/direct-profile": "",
             "/seed": "",
+            "/restricted-parent": PROFILE_COOKIE,
+            "/restricted-frame": "",
+            "/restricted-after": PROFILE_COOKIE,
             "/other-profile": "",
             "/same-profile": PROFILE_COOKIE,
             "/after-clear": "",
@@ -91,6 +94,10 @@ fetch('/inspector-resource-redirect').then(response => {
     if (response.status === 404) document.body.style.background = 'green';
 });
 </script>"""
+        elif path == "/restricted-parent":
+            body = b"""<!doctype html><body style="background:navy">
+<iframe src="/restricted-frame" onload="document.body.style.background='green'"></iframe>
+</body>"""
         elif path == "/permissions-check":
             body = b"""<!doctype html><body style="background:navy">
 <script>
@@ -129,6 +136,8 @@ fetch('/blocked-fetch.json').catch(blocked);
         self.send_header("Content-Length", str(len(body)))
         if path == "/seed":
             self.send_header("Set-Cookie", f"{PROFILE_COOKIE}; Path=/; Max-Age=3600; HttpOnly")
+        if path == "/restricted-frame":
+            self.send_header("Set-Cookie", "route-frame=blocked; Path=/; Max-Age=3600; HttpOnly")
         self.end_headers()
         self.wfile.write(body)
 
@@ -308,6 +317,17 @@ def main(exe, openssl):
             check(origin.requests[-3:] == [
                 ("/seed", ""), ("/other-profile", ""), ("/same-profile", PROFILE_COOKIE),
             ], "persistent cookie survived restart and stayed within its named profile")
+
+            restricted = work / "ROUTE Browser" / "profiles" / "profile-restricted"
+            restricted.mkdir(parents=True)
+            (restricted / "restrict-network-cookies").touch()
+            browser(exe, http_url + "/seed", work, profile="restricted")
+            browser(exe, http_url + "/restricted-parent", work, profile="restricted")
+            browser(exe, http_url + "/restricted-after", work, profile="restricted")
+            check(origin.requests[-4:] == [
+                ("/seed", ""), ("/restricted-parent", PROFILE_COOKIE),
+                ("/restricted-frame", ""), ("/restricted-after", PROFILE_COOKIE),
+            ], "network cookie restriction suppressed Cookie and Set-Cookie for an embedded frame")
 
             browser(exe, http_url + "/after-clear", work, profile="personal", clear_cookies=True)
             check(origin.requests[-1] == ("/after-clear", ""),

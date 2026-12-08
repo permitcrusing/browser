@@ -228,6 +228,8 @@ slint::slint! {
         callback clear-contact();
         in property <bool> clearing-cookies;
         in property <bool> clear-cookies-on-exit;
+        in property <bool> restrict-network-cookies;
+        callback set-restrict-network-cookies(bool);
         callback set-clear-cookies-on-exit(bool);
         in-out property <bool> block-ads: true;
         in-out property <string> privacy-message;
@@ -598,6 +600,12 @@ slint::slint! {
                         enabled: root.persistent-profile;
                         checked: root.clear-cookies-on-exit;
                         toggled => { root.set-clear-cookies-on-exit(self.checked); }
+                    }
+                    CheckBox {
+                        text: "Restrict third-party network cookies";
+                        enabled: root.persistent-profile;
+                        checked: root.restrict-network-cookies;
+                        toggled => { root.set-restrict-network-cookies(self.checked); }
                     }
                     CheckBox {
                         text: "Block ads and trackers";
@@ -2211,6 +2219,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         opts.config_dir = Some(profile.directory().to_owned());
         if let Some(proxy) = profile.http_proxy()? {
+            net::route_policy::set_require_proxy_connector(true);
             prefs.network_http_no_proxy.clear();
             prefs.network_http_proxy_uri = proxy.to_string();
             prefs.network_https_proxy_uri = proxy.to_string();
@@ -2333,6 +2342,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         ),
         "fetch observer must be installed before starting Servo"
     );
+    let restrict_network_cookies = profile_directory
+        .as_ref()
+        .map(|directory| directory.join("restrict-network-cookies").try_exists())
+        .transpose()?
+        .unwrap_or(false);
+    net::route_policy::set_restrict_network_cookies(restrict_network_cookies);
+    preview.set_restrict_network_cookies(restrict_network_cookies);
     let engine_start = Instant::now();
     let servo = ServoBuilder::default()
         .opts(opts)
@@ -2524,6 +2540,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 window
                     .set_privacy_message(format!("Could not save cookie setting: {error}").into());
                 window.set_clear_cookies_on_exit(cookie_setting.get());
+            }
+        }
+    });
+    let network_cookie_profile = profile_directory.clone();
+    let network_cookie_window = preview.as_weak();
+    preview.on_set_restrict_network_cookies(move |enabled| {
+        let (Some(directory), Some(window)) =
+            (&network_cookie_profile, network_cookie_window.upgrade())
+        else {
+            return;
+        };
+        match profile::set_marker(directory, "restrict-network-cookies", enabled) {
+            Ok(()) => {
+                net::route_policy::set_restrict_network_cookies(enabled);
+                window.set_restrict_network_cookies(enabled);
+            }
+            Err(error) => {
+                window
+                    .set_privacy_message(format!("Could not save cookie setting: {error}").into());
+                window.set_restrict_network_cookies(!enabled);
             }
         }
     });
