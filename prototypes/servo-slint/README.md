@@ -163,3 +163,20 @@ Servo 0.8 forwards the permission feature and the top-level webview ID, but
 does not identify the requesting frame's security origin. Route continues
 to deny these requests. Trustworthy per-site grants require extending the
 engine permission messages at their script-side call sites.
+
+### Linux operating-system proxy isolation
+
+For a named profile with an HTTP proxy in `proxy.txt`, create an empty
+`require-os-proxy` file in the same profile directory. Launch it with
+`python3 required_proxy_linux.py /path/to/route-servo-slint-spike profile-name`.
+The launcher requires Linux, Python 3, util-linux `unshare`, iproute2, and
+enabled unprivileged user namespaces. It starts the browser in a separate
+network namespace with only loopback and relays TCP connections to the one
+configured proxy. If isolation cannot start, the profile refuses to open.
+Ordinary profiles can still be launched normally.
+
+The Linux mode isolates direct IPv4/IPv6 networking. It does not sandbox
+filesystem access or host-side Unix services. The host relay resolves the
+proxy hostname, so use a numeric address when proxy DNS lookups must also be
+avoided. Windows and macOS refuse to open a profile marked for OS isolation
+until their platform enforcement is implemented.

@@ -80,6 +80,14 @@ jobs:
           name: ROUTE-Browser-Windows-x64
           path: servo-target/debug/route-servo-slint-spike.exe
           if-no-files-found: error
+      - name: Verify Linux OS proxy isolation
+        if: runner.os == 'Linux'
+        run: |
+          if ! unshare --user --map-current-user --keep-caps --net true; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          python prototypes/servo-slint/tests/smoke_os_proxy.py
+
       - name: Run real network and profile checks
         if: runner.os == 'Linux'
         env:

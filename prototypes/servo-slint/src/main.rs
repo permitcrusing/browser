@@ -9,6 +9,7 @@ mod downloads;
 mod ime;
 mod network_journal;
 mod network_smoke;
+mod os_proxy;
 #[cfg(windows)]
 mod passwords;
 mod performance;
@@ -2219,7 +2220,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             profile.remove_persisted_cookies()?;
         }
         opts.config_dir = Some(profile.directory().to_owned());
-        if let Some(proxy) = profile.http_proxy()? {
+        let proxy = profile.http_proxy()?;
+        let proxy = os_proxy::effective_proxy(profile.directory(), proxy)?;
+        if let Some(proxy) = proxy {
             net::route_policy::set_require_proxy_connector(true);
             prefs.network_http_no_proxy.clear();
             prefs.network_http_proxy_uri = proxy.to_string();
