@@ -49,31 +49,16 @@ slint::slint! {
     import { Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView } from "std-widgets.slint";
     component RouteMark inherits Rectangle {
         in property <color> ink;
-        Path {
+        Image {
             width: parent.width;
             height: parent.height;
-            viewbox-width: 88;
-            viewbox-height: 40;
-            stroke: root.ink;
-            stroke-width: 4px;
-            stroke-line-cap: round;
-            commands: "M 12 29 C 47 29 38 11 76 11";
-        }
-        Rectangle {
-            width: parent.width * 0.19;
-            height: self.width;
-            border-radius: self.width / 2;
-            x: parent.width * 12 / 88 - self.width / 2;
-            y: parent.height * 29 / 40 - self.height / 2;
-            background: root.ink;
-        }
-        Rectangle {
-            width: parent.width * 0.19;
-            height: self.width;
-            border-radius: self.width / 2;
-            x: parent.width * 76 / 88 - self.width / 2;
-            y: parent.height * 11 / 40 - self.height / 2;
-            background: root.ink;
+            source: @image-url("assets/route-glyph.png");
+            source-clip-x: 580;
+            source-clip-y: 343;
+            source-clip-width: 613;
+            source-clip-height: 216;
+            image-fit: contain;
+            colorize: root.ink;
         }
     }
 
@@ -143,18 +128,22 @@ slint::slint! {
         private property <string> profile-status:
             (root.private-window ? "Private" : (root.current-profile == "default" ? "Personal" : root.current-profile))
             + " · " + root.connection-mode;
-        private property <color> omnibox: root.dark ? #393a3c : #e9e9eb;
+        private property <color> omnibox: root.dark ? #424345 : #e8e8ea;
         private property <bool> chrome-menu-open;
         out property <bool> profile-menu-open;
         out property <length> profile-button-center-x: page-area.x + profile-picker.x + profile-picker.width / 2;
         out property <length> profile-button-center-y: page-area.y + profile-picker.y + profile-picker.height / 2;
         out property <bool> dark: root.appearance == 2 || (root.appearance == 0 && root.system-dark);
-        private property <color> chrome: root.dark ? #202020 : #f0f0ef;
-        private property <color> field: root.dark ? #171717 : #fafaf9;
-        private property <color> selected: root.dark ? #363636 : #dededc;
-        private property <color> ink: root.dark ? #e6e6e6 : #252525;
-        private property <color> quiet: root.dark ? #bdbdbd : #585858;
-        private property <color> line: root.dark ? #424242 : #d5d5d1;
+        private property <color> chrome: root.dark ? #252526 : #f4f4f5;
+        private property <color> tabs-fill: root.dark ? #232324 : #e7e7e9;
+        private property <color> start-fill: root.dark ? #1e1e1f : #f8f8f9;
+        private property <color> mark-ink: root.dark ? #f5f5f6 : #414244;
+        private property <length> tab-width: 176px;
+        private property <color> field: root.dark ? #1e1e1f : #fafafb;
+        private property <color> selected: root.dark ? #414143 : #f4f4f5;
+        private property <color> ink: root.dark ? #f1f1f2 : #242426;
+        private property <color> quiet: root.dark ? #d1d1d3 : #525357;
+        private property <color> line: root.dark ? #48484a : #d7d7da;
         callback choose-appearance(int);
         function update-widget-theme() {
             Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light;
@@ -162,7 +151,7 @@ slint::slint! {
         changed dark => { root.update-widget-theme(); }
         background: root.chrome;
         default-font-size: 13px;
-        title: root.loading ? "ROUTE Browser — Loading…" : (root.private-window ? "ROUTE Browser — Private" : "ROUTE Browser — Servo preview");
+        title: root.loading ? "ROUTE Browser — Loading…" : (root.private-window ? "ROUTE Browser — Private" : "ROUTE Browser");
         preferred-width: 860px;
         preferred-height: 560px;
         min-width: 440px;
@@ -382,66 +371,75 @@ slint::slint! {
             capture-key-released(event) => { self.navigation-shortcut(event, false) }
 
             VerticalLayout {
-                HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    spacing: 5px;
-                    RouteMark {
-                        width: 43px;
-                        height: 20px;
-                        ink: root.quiet;
-                    }
-                    strip := ScrollView {
-                        height: 42px;
-                        min-width: 80px;
-                        preferred-width: max(144px, root.tab-labels.length * 144px);
-                        max-width: max(144px, root.tab-labels.length * 144px);
-                        horizontal-stretch: 0;
-                        vertical-stretch: 0;
-                        vertical-scrollbar-policy: always-off;
-                        viewport-width: max(self.visible-width, root.tab-labels.length * 144px);
-                        viewport-height: self.visible-height;
-                        for label[index] in root.tab-labels: Rectangle {
-                            x: index * 144px;
-                            y: 6px;
-                            width: 140px;
-                            height: 32px;
-                            background: index == root.active-tab ? root.selected : transparent;
-                            border-radius: 9px;
-                            ChromeButton {
-                                width: parent.width - (index == root.active-tab ? 28px : 0px);
-                                label: label;
-                                left-label: true;
-                                ink: index == root.active-tab ? root.ink : root.quiet;
-                                fill: root.selected;
-                                clicked => { root.select-tab(index); }
-                            }
-                            if index == root.active-tab: ChromeButton {
-                                x: parent.width - 28px;
-                                width: 28px;
-                                label: "×";
-                                accessible-label: "Close active tab";
-                                ink: root.ink;
-                                fill: root.selected;
-                                clicked => { root.close-tab(); }
+                Rectangle {
+                    height: 42px;
+                    background: root.tabs-fill;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 5px;
+                        Rectangle {
+                            width: 82px;
+                            RouteMark {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                width: 42px;
+                                height: 16px;
+                                ink: root.mark-ink;
                             }
                         }
-                    }
-                    new-tab-button := ChromeButton {
-                        label: "+";
-                        accessible-label: "New tab";
-                        ink: root.ink;
-                        fill: root.selected;
-                        clicked => { root.new-tab(); }
-                    }
-                    Rectangle { horizontal-stretch: 1; }
-                    ChromeButton {
-                        label: "⋯";
-                        accessible-label: "Browser menu";
-                        ink: root.ink;
-                        fill: root.selected;
-                        selected: root.chrome-menu-open;
-                        clicked => { root.chrome-menu-open = !root.chrome-menu-open; }
+                        strip := ScrollView {
+                            height: 42px;
+                            min-width: 80px;
+                            preferred-width: max(root.tab-width, root.tab-labels.length * root.tab-width);
+                            max-width: max(root.tab-width, root.tab-labels.length * root.tab-width);
+                            horizontal-stretch: 0;
+                            vertical-stretch: 0;
+                            vertical-scrollbar-policy: always-off;
+                            viewport-width: max(self.visible-width, root.tab-labels.length * root.tab-width);
+                            viewport-height: self.visible-height;
+                            for label[index] in root.tab-labels: Rectangle {
+                                x: index * root.tab-width;
+                                y: 6px;
+                                width: root.tab-width - 4px;
+                                height: 36px;
+                                background: index == root.active-tab ? root.selected : transparent;
+                                border-radius: 9px;
+                                ChromeButton {
+                                    width: parent.width - (index == root.active-tab ? 28px : 0px);
+                                    label: label;
+                                    left-label: true;
+                                    ink: index == root.active-tab ? root.ink : root.quiet;
+                                    fill: root.selected;
+                                    clicked => { root.select-tab(index); }
+                                }
+                                if index == root.active-tab: ChromeButton {
+                                    x: parent.width - 28px;
+                                    width: 28px;
+                                    label: "×";
+                                    accessible-label: "Close active tab";
+                                    ink: root.ink;
+                                    fill: root.selected;
+                                    clicked => { root.close-tab(); }
+                                }
+                            }
+                        }
+                        new-tab-button := ChromeButton {
+                            label: "+";
+                            accessible-label: "New tab";
+                            ink: root.ink;
+                            fill: root.selected;
+                            clicked => { root.new-tab(); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        ChromeButton {
+                            label: "⋯";
+                            accessible-label: "Browser menu";
+                            ink: root.ink;
+                            fill: root.selected;
+                            selected: root.chrome-menu-open;
+                            clicked => { root.chrome-menu-open = !root.chrome-menu-open; }
+                        }
                     }
                 }
                 HorizontalLayout {
@@ -928,13 +926,13 @@ slint::slint! {
                         visible: root.new-tab-page;
                         width: parent.width;
                         height: parent.height;
-                        background: root.dark ? #202021 : #f7f7f8;
+                        background: root.start-fill;
                         RouteMark {
                             x: (parent.width - self.width) / 2;
                             y: start-box.y - self.height - 25px;
-                            width: 86px;
-                            height: 40px;
-                            ink: root.quiet;
+                            width: 82px;
+                            height: 30px;
+                            ink: root.mark-ink;
                         }
                         start-box := Rectangle {
                             x: (parent.width - self.width) / 2;
@@ -1061,7 +1059,7 @@ slint::slint! {
                 HorizontalLayout {
                     padding-left: 12px;
                     padding-right: 8px;
-                    height: 31px;
+                    height: 34px;
                     Text {
                         text: root.profile-status;
                         color: root.quiet;
