@@ -149,7 +149,7 @@ Pause freezes the existing journal while navigation and downloads continue. Sear
 Named profiles can enable **Restrict third-party network cookies** in Privacy
 Center. Top-level HTTP navigation can still establish a first-party session.
 Other requests can exchange network cookies only when Servo supplies a
-non-nested same-site client. Nested or unknown clients are restricted, even for
+non-nested client on the same site as both the resource and the committed tab. Nested or unknown clients are restricted, even for
 some same-site resources. The policy covers HTTP and WebSocket handshakes.
 JavaScript cookie APIs still use Servo's separate script-side cookie path.
 

@@ -1368,6 +1368,7 @@ impl WebViewDelegate for FrameReady {
         }
     }
     fn notify_url_changed(&self, view: WebView, url: url::Url) {
+        net::route_policy::update_top_level_origin(view.id(), Some(&url));
         self.permissions.borrow_mut().remove(&view.id());
         if let (Some(preview), Some(tabs)) = (self.preview.upgrade(), self.tabs.upgrade()) {
             if self.active.get() == Some(view.id()) {
@@ -2723,6 +2724,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             tabs.active = index.min(tabs.views.len() - 1);
             removed
         };
+        net::route_policy::update_top_level_origin(removed.id(), None);
         close_ready.journal.borrow_mut().clear(removed.id());
         close_ready.permissions.borrow_mut().remove(&removed.id());
         close_ready.ime_controls.borrow_mut().remove(&removed.id());
