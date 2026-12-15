@@ -147,6 +147,10 @@ jobs:
             xvfb-run -a python "$benchmark" "$browser" "$url" \
               >"route-site-benchmarks/$site.json" 2>"route-site-benchmarks/$site.stderr" || status=$?
             echo "$status" > "route-site-benchmarks/$site.exit"
+            echo "Benchmark $site exited with $status"
+            if [ "$status" = 0 ]; then
+              cat "route-site-benchmarks/$site.json"
+            fi
           done
           test "$(cat route-site-benchmarks/youtube.exit)" = 0
           test "$(cat route-site-benchmarks/github.exit)" = 0

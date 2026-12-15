@@ -3080,8 +3080,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|_| std::env::var("ROUTE_SMOKE_CLEAR_SITE").ok());
     let mut smoke_step = SmokeStep::Start;
     let mut observed_frame = None;
-    let mut benchmark_first_frame = None;
-    let mut benchmark_load = None;
+    let mut benchmark_first_frame: Option<Duration> = None;
+    let mut benchmark_load: Option<Duration> = None;
     let benchmark_complete = Rc::new(Cell::new(false));
     let benchmark_result = benchmark_complete.clone();
 
