@@ -63,22 +63,41 @@ slint::slint! {
         }
     }
 
-    component SearchMark inherits Rectangle {
+    global ChromeIcons {
+        out property <string> search: "M 12.5 12.5 L 17 17 M 14 8.5 A 5.5 5.5 0 1 1 3 8.5 A 5.5 5.5 0 1 1 14 8.5";
+        out property <string> back: "M 16 10 H 4 M 9 5 L 4 10 L 9 15";
+        out property <string> forward: "M 4 10 H 16 M 11 5 L 16 10 L 11 15";
+        out property <string> reload: "M 16 7 A 6.5 6.5 0 1 0 16 13 M 16 3 V 7 H 12";
+        out property <string> add: "M 10 4 V 16 M 4 10 H 16";
+        out property <string> close: "M 5.5 5.5 L 14.5 14.5 M 14.5 5.5 L 5.5 14.5";
+        out property <string> menu: "M 4 10 H 4.3 M 9.85 10 H 10.15 M 15.7 10 H 16";
+        out property <string> star: "M 10 2.5 L 12.3 7.2 L 17.5 8 L 13.7 11.6 L 14.5 16.8 L 10 14.4 L 5.5 16.8 L 6.3 11.6 L 2.5 8 L 7.7 7.2 Z";
+        out property <string> chevron: "M 6 8 L 10 12 L 14 8";
+        out property <string> settings: "M 3 5.5 H 17 M 3 10 H 17 M 3 14.5 H 17 M 7 3.5 V 7.5 M 13 8 V 12 M 8.5 12.5 V 16.5";
+        out property <string> privacy: "M 10 2.5 L 16 5 V 9.5 C 16 13 13 16 10 17.5 C 7 16 4 13 4 9.5 V 5 Z M 7.5 10 L 9.3 11.8 L 12.8 8.3";
+        out property <string> download: "M 10 3 V 12 M 6.5 8.5 L 10 12 L 13.5 8.5 M 4 13 V 16.5 H 16 V 13";
+        out property <string> network: "M 3 15.5 H 17 M 4 12 L 7 8 L 10 11 L 15.5 5";
+    }
+
+    component ChromeIcon inherits Path {
         in property <color> ink;
-        Path {
-            width: parent.width;
-            height: parent.height;
-            viewbox-width: 20;
-            viewbox-height: 20;
-            stroke: root.ink;
-            stroke-line-cap: round;
-            stroke-width: 1.7px;
-            commands: "M 13 13 L 18 18 M 15 9 A 6 6 0 1 1 3 9 A 6 6 0 1 1 15 9";
-        }
+        viewbox-width: 20;
+        viewbox-height: 20;
+        fill: transparent;
+        stroke: root.ink;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        stroke-width: 1.65px;
+    }
+
+    component SearchMark inherits ChromeIcon {
+        commands: ChromeIcons.search;
     }
 
     component ChromeButton inherits Rectangle {
         in property <string> label;
+        in property <string> icon;
+        in property <bool> trailing-icon;
         in property <bool> enabled: true;
         in property <bool> selected;
         in property <bool> left-label;
@@ -87,7 +106,8 @@ slint::slint! {
         callback clicked();
         height: 30px;
         horizontal-stretch: 0;
-        min-width: caption.preferred-width + 16px;
+        private property <length> icon-slot: root.icon == "" ? 0px : 24px;
+        min-width: root.label == "" ? 34px : caption.preferred-width + 16px + root.icon-slot;
         border-radius: 6px;
         background: (root.selected || (touch.has-hover && root.enabled)) ? root.fill : transparent;
         border-width: keyboard.has-focus ? 1px : 0px;
@@ -96,12 +116,21 @@ slint::slint! {
         accessible-label: root.label;
         accessible-enabled: root.enabled;
         accessible-action-default => { if root.enabled { root.clicked(); } }
+        if root.icon != "": ChromeIcon {
+            width: 18px;
+            height: 18px;
+            x: root.label == "" ? (parent.width - self.width) / 2 : (root.trailing-icon ? parent.width - 26px : 8px);
+            y: (parent.height - self.height) / 2;
+            ink: root.enabled ? root.ink : root.ink.with-alpha(0.45);
+            commands: root.icon;
+        }
         caption := Text {
+            visible: root.label != "";
             text: root.label;
             color: root.ink;
             opacity: root.enabled ? 1 : 0.45;
-            x: root.left-label ? 12px : 0px;
-            width: parent.width - self.x;
+            x: root.left-label ? 12px + root.icon-slot : (root.trailing-icon ? 0px : root.icon-slot);
+            width: max(0px, parent.width - self.x - (root.trailing-icon ? root.icon-slot : 0px));
             horizontal-alignment: root.left-label ? left : center;
             vertical-alignment: center;
             overflow: elide;
@@ -486,7 +515,7 @@ slint::slint! {
                                 if index == root.active-tab: ChromeButton {
                                     x: parent.width - 28px;
                                     width: 28px;
-                                    label: "×";
+                                    icon: ChromeIcons.close;
                                     accessible-label: "Close active tab";
                                     ink: root.ink;
                                     fill: root.selected;
@@ -495,7 +524,7 @@ slint::slint! {
                             }
                         }
                         new-tab-button := ChromeButton {
-                            label: "+";
+                            icon: ChromeIcons.add;
                             accessible-label: "New tab";
                             ink: root.ink;
                             fill: root.selected;
@@ -503,7 +532,7 @@ slint::slint! {
                         }
                         Rectangle { horizontal-stretch: 1; }
                         ChromeButton {
-                            label: "⋯";
+                            icon: ChromeIcons.menu;
                             accessible-label: "Browser menu";
                             ink: root.ink;
                             fill: root.selected;
@@ -518,7 +547,7 @@ slint::slint! {
                     padding-bottom: 7px;
                     spacing: 4px;
                     ChromeButton {
-                        label: "←";
+                        icon: ChromeIcons.back;
                         accessible-label: "Back";
                         ink: root.ink;
                         fill: root.selected;
@@ -526,7 +555,7 @@ slint::slint! {
                         clicked => { root.go-back(); }
                     }
                     ChromeButton {
-                        label: "→";
+                        icon: ChromeIcons.forward;
                         accessible-label: "Forward";
                         ink: root.ink;
                         fill: root.selected;
@@ -534,7 +563,7 @@ slint::slint! {
                         clicked => { root.go-forward(); }
                     }
                     ChromeButton {
-                        label: "↻";
+                        icon: ChromeIcons.reload;
                         accessible-label: "Reload";
                         ink: root.ink;
                         fill: root.selected;
@@ -577,7 +606,7 @@ slint::slint! {
                         }
                     }
                     ChromeButton {
-                        label: "☆";
+                        icon: ChromeIcons.star;
                         accessible-label: "Save current page to favorites";
                         enabled: root.browser-page == 0 && !root.new-tab-page && !root.private-window;
                         ink: root.ink;
@@ -591,12 +620,14 @@ slint::slint! {
                     Rectangle { horizontal-stretch: 1; }
                     ChromeButton {
                         label: "Settings";
+                        icon: ChromeIcons.settings;
                         ink: root.ink;
                         fill: root.selected;
                         clicked => { root.chrome-menu-open = false; root.open-browser-page(1); }
                     }
                     ChromeButton {
                         label: "Favorites";
+                        icon: ChromeIcons.star;
                         enabled: !root.private-window;
                         ink: root.ink;
                         fill: root.selected;
@@ -604,6 +635,7 @@ slint::slint! {
                     }
                     ChromeButton {
                         label: "Privacy";
+                        icon: ChromeIcons.privacy;
                         ink: root.ink;
                         fill: root.selected;
                         clicked => {
@@ -614,6 +646,7 @@ slint::slint! {
                     }
                     ChromeButton {
                         label: "Downloads";
+                        icon: ChromeIcons.download;
                         ink: root.ink;
                         fill: root.selected;
                         clicked => {
@@ -1131,7 +1164,9 @@ slint::slint! {
                             width: min(250px, max(172px, self.min-width));
                             height: 38px;
                             z: 2;
-                            label: root.profile-status + "  ⌄";
+                            label: root.profile-status;
+                            icon: ChromeIcons.chevron;
+                            trailing-icon: true;
                             accessible-label: "Profile and connection settings";
                             ink: root.ink;
                             fill: root.omnibox;
@@ -1184,6 +1219,7 @@ slint::slint! {
                                 }
                                 ChromeButton {
                                     label: "Privacy Center";
+                                    icon: ChromeIcons.privacy;
                                     left-label: true;
                                     ink: root.ink;
                                     fill: root.selected;
@@ -1212,6 +1248,7 @@ slint::slint! {
                     }
                     ChromeButton {
                         label: "Network Inspector";
+                        icon: ChromeIcons.network;
                         ink: root.ink;
                         fill: root.selected;
                         selected: root.inspector-open;
