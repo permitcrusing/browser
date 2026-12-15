@@ -77,6 +77,7 @@ slint::slint! {
         out property <string> privacy: "M 10 2.5 L 16 5 V 9.5 C 16 13 13 16 10 17.5 C 7 16 4 13 4 9.5 V 5 Z M 7.5 10 L 9.3 11.8 L 12.8 8.3";
         out property <string> download: "M 10 3 V 12 M 6.5 8.5 L 10 12 L 13.5 8.5 M 4 13 V 16.5 H 16 V 13";
         out property <string> network: "M 3 15.5 H 17 M 4 12 L 7 8 L 10 11 L 15.5 5";
+        out property <string> trash: "M 4 6 H 16 M 8 6 V 3.5 H 12 V 6 M 5.5 6 L 6.5 16 H 13.5 L 14.5 6 M 8.5 9 V 13 M 11.5 9 V 13";
     }
 
     component ChromeIcon inherits Path {
@@ -181,7 +182,14 @@ slint::slint! {
                     horizontal-stretch: 1;
                     accepted => { root.submit-link(); }
                 }
-                Button { text: "Add link"; clicked => { root.submit-link(); } }
+                ChromeButton {
+                    label: "Add link";
+                    icon: ChromeIcons.add;
+                    ink: root.ink;
+                    fill: root.fill;
+                    selected: true;
+                    clicked => { root.submit-link(); }
+                }
             }
             if root.message != "": Text { text: root.message; color: root.quiet; wrap: word-wrap; }
             if root.favorites.length == 0: Text {
@@ -206,7 +214,13 @@ slint::slint! {
                             horizontal-stretch: 1;
                             clicked => { root.open-link(index); }
                         }
-                        Button { text: "Remove"; clicked => { root.remove-link(index); } }
+                        ChromeButton {
+                            label: "Remove";
+                            icon: ChromeIcons.trash;
+                            ink: root.ink;
+                            fill: root.fill;
+                            clicked => { root.remove-link(index); }
+                        }
                     }
                 }
             }
@@ -1071,12 +1085,20 @@ slint::slint! {
                                 }
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    Button {
-                                        text: "Privacy Center";
+                                    ChromeButton {
+                                        label: "Privacy Center";
+                                        icon: ChromeIcons.privacy;
+                                        ink: root.ink;
+                                        fill: root.selected;
+                                        selected: true;
                                         clicked => { root.privacy-open = !root.privacy-open; root.inspector-open = false; root.downloads-open = false; }
                                     }
-                                    Button {
-                                        text: "Downloads";
+                                    ChromeButton {
+                                        label: "Downloads";
+                                        icon: ChromeIcons.download;
+                                        ink: root.ink;
+                                        fill: root.selected;
+                                        selected: true;
                                         clicked => { root.downloads-open = !root.downloads-open; root.inspector-open = false; root.privacy-open = false; }
                                     }
                                 }
