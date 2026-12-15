@@ -390,8 +390,29 @@ mod tests {
         TcpStream::connect_timeout(&address.into(), timeout)?;
         let result = TcpStream::connect_timeout(&blocked.local_addr()?, timeout);
         assert!(result.is_err_and(|error| error.raw_os_error() == Some(10013)));
+        let udp_sink = UdpSocket::bind(address)?;
+        udp_sink.set_read_timeout(Some(Duration::from_millis(350)))?;
         let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
-        let result = udp.send_to(b"probe", address);
+        // A successful UDP send can mean the kernel accepted the datagram for
+        // processing. Check delivery at the receiver to detect a filter bypass.
+        if let Err(error) = udp.send_to(b"probe", address) {
+            assert_eq!(
+                error.raw_os_error(),
+                Some(10013),
+                "unexpected UDP error: {error}"
+            );
+        } else {
+            let result = udp_sink.recv_from(&mut [0; 8]);
+            assert!(
+                result.is_err_and(|error| matches!(
+                    error.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                )),
+                "UDP bypassed the proxy filter"
+            );
+        }
+        let ipv6 = TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, 0))?;
+        let result = TcpStream::connect_timeout(&ipv6.local_addr()?, timeout);
         assert!(result.is_err_and(|error| error.raw_os_error() == Some(10013)));
         Ok(())
     }

@@ -178,8 +178,7 @@ Ordinary profiles can still be launched normally.
 The Linux mode isolates direct IPv4/IPv6 networking. It does not sandbox
 filesystem access or host-side Unix services. The host relay resolves the
 proxy hostname, so use a numeric address when proxy DNS lookups must also be
-avoided. Windows and macOS refuse to open a profile marked for OS isolation
-until their platform enforcement is implemented.
+avoided. macOS rejects profiles marked for OS isolation. Windows uses the WFP mode below.
 
 ### Page performance benchmark
 
