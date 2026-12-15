@@ -18,6 +18,8 @@ mod profile;
 mod retention;
 mod session;
 mod vault;
+#[cfg(windows)]
+mod windows_proxy;
 
 use std::{
     cell::{Cell, RefCell},
@@ -2371,6 +2373,30 @@ fn main() {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some("--install-wfp-proxy") {
+        let mut args = std::env::args().skip(2);
+        let url = args
+            .next()
+            .and_then(|value| web_address(&value))
+            .filter(|url| {
+                url.scheme() == "http"
+                    && url.path() == "/"
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+                    && url.port() != Some(0)
+            })
+            .ok_or_else(|| {
+                io::Error::other("--install-wfp-proxy requires an HTTP IPv4 proxy URL")
+            })?;
+        if args.next().is_some() {
+            return Err(io::Error::other("Unexpected WFP installation argument").into());
+        }
+        windows_proxy::install(&url)?;
+        windows_proxy::verify(&url)?;
+        return Ok(());
+    }
+
     let startup = Instant::now();
     let performance_path = std::env::var_os("ROUTE_PERF_LOG").map(std::path::PathBuf::from);
     let performance = performance_path
@@ -2434,6 +2460,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .as_deref()
         .map(profile::Profile::open)
         .transpose()?;
+    #[cfg(windows)]
+    if profile.is_none() {
+        os_proxy::reject_unmarked_protected_image()?;
+    }
     let clear_cookies_on_exit = Rc::new(Cell::new(
         profile
             .as_ref()

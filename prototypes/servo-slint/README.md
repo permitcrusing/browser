@@ -205,3 +205,24 @@ Servo sandbox did not finish starting in the Ubuntu integration runner.
 ```powershell
 .\route-servo-slint-spike.exe --multiprocess --profile personal
 ```
+
+### Windows required-proxy profiles
+
+Use a separate copy of the browser named `route-protected.exe` at a stable
+path. Set `proxy.txt` to an HTTP proxy with a numeric IPv4 address and create
+an empty `require-os-proxy` file in the same profile directory. Register the
+persistent rules once from an elevated PowerShell. Launch the browser with
+your regular account.
+
+```powershell
+Start-Process -FilePath .\route-protected.exe -ArgumentList '--install-wfp-proxy','http://192.0.2.10:8080/' -Wait -PassThru
+.\route-protected.exe --profile personal
+```
+
+Replace the example address with the actual proxy and check that registration
+exited with code zero. Startup verifies the WFP filters against the executable
+path and endpoint. The filters block outbound IPv6 and limit outbound IPv4
+connections for that executable to TCP at the configured address and port.
+Separate Servo content processes use the same executable identity. This is
+per executable. Other programs and OS network services are outside the filter.
+Use the normal browser executable for direct profiles.

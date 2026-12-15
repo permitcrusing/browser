@@ -4,6 +4,8 @@ use url::Url;
 
 pub fn effective_proxy(directory: &Path, configured: Option<Url>) -> io::Result<Option<Url>> {
     if !directory.join("require-os-proxy").try_exists()? {
+        #[cfg(windows)]
+        reject_unmarked_protected_image()?;
         return Ok(configured);
     }
     let proxy =
@@ -35,7 +37,23 @@ fn isolated_relay(configured: &Url) -> io::Result<Url> {
     Url::parse(&format!("http://127.0.0.1:{port}/")).map_err(io::Error::other)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+pub fn reject_unmarked_protected_image() -> io::Result<()> {
+    if crate::windows_proxy::is_protected_image() {
+        return Err(io::Error::other(
+            "route-protected.exe needs a profile marked require-os-proxy",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn isolated_relay(proxy: &Url) -> io::Result<Url> {
+    crate::windows_proxy::verify(proxy)?;
+    Ok(proxy.clone())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn isolated_relay(_: &Url) -> io::Result<Url> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,

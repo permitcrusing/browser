@@ -67,6 +67,11 @@ jobs:
           cargo +1.100.0 test --locked --manifest-path prototypes/servo-slint/Cargo.toml -j 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo +1.100.0 build --locked --manifest-path prototypes/servo-slint/Cargo.toml -j 4
+      - name: Verify the WFP rules against the Windows networking stack
+        if: runner.os == 'Windows'
+        env:
+          ROUTE_TEST_WINDOWS_WFP: "1"
+        run: cargo +1.100.0 test --locked --manifest-path prototypes/servo-slint/Cargo.toml wfp_kernel_enforces_proxy_endpoint -- --nocapture
       - uses: actions/cache/save@v4
         if: steps.servo-cache.outputs.cache-hit != 'true'
         with:
