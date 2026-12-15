@@ -44,7 +44,13 @@ pub fn web_address(input: &str) -> Option<Url> {
 }
 
 /// Search is sent only after the user submits a query. Preserve rejected URL-like input.
-pub fn address_or_search(input: &str) -> Option<Url> {
+pub const SEARCH_ENGINES: [(&str, &str, &str); 3] = [
+    ("duckduckgo", "https://duckduckgo.com/", "q"),
+    ("google", "https://www.google.com/search", "q"),
+    ("bing", "https://www.bing.com/search", "q"),
+];
+
+pub fn address_or_search(input: &str, engine: usize) -> Option<Url> {
     if let Some(url) = web_address(input) {
         return Some(url);
     }
@@ -56,8 +62,9 @@ pub fn address_or_search(input: &str) -> Option<Url> {
     {
         return None;
     }
-    let mut url = Url::parse("https://duckduckgo.com/").expect("fixed search URL");
-    url.query_pairs_mut().append_pair("q", input);
+    let (_, endpoint, key) = SEARCH_ENGINES.get(engine).unwrap_or(&SEARCH_ENGINES[0]);
+    let mut url = Url::parse(endpoint).expect("fixed search URL");
+    url.query_pairs_mut().append_pair(key, input);
     Some(url)
 }
 
@@ -67,15 +74,20 @@ mod tests {
 
     #[test]
     fn search_encodes_the_query_and_keeps_urls_out_of_search() {
-        let query = address_or_search("Rust & Servo").unwrap();
+        let query = address_or_search("Rust & Servo", 0).unwrap();
+        for (engine, host) in [(1, "www.google.com"), (2, "www.bing.com")] {
+            let query = address_or_search("Rust & Servo", engine).unwrap();
+            assert_eq!(query.host_str(), Some(host));
+            assert_eq!(query.query_pairs().next().unwrap().1, "Rust & Servo");
+        }
         assert_eq!(query.host_str(), Some("duckduckgo.com"));
         assert_eq!(query.query_pairs().next().unwrap().1, "Rust & Servo");
         assert_eq!(
-            address_or_search("example.org").unwrap().as_str(),
+            address_or_search("example.org", 0).unwrap().as_str(),
             "https://example.org/"
         );
-        assert!(address_or_search("https://user:pass@example.org/").is_none());
-        assert!(address_or_search("file:///private").is_none());
+        assert!(address_or_search("https://user:pass@example.org/", 0).is_none());
+        assert!(address_or_search("file:///private", 0).is_none());
     }
 
     #[test]

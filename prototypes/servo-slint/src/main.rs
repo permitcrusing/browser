@@ -122,6 +122,68 @@ slint::slint! {
         }
     }
 
+    export component FavoritesWindow inherits Window {
+        title: "ROUTE · Favorites";
+        preferred-width: 580px;
+        preferred-height: 430px;
+        min-width: 370px;
+        min-height: 260px;
+        in property <bool> dark;
+        in property <[string]> favorites;
+        in property <string> message;
+        callback add-link(string) -> bool;
+        callback open-link(int);
+        callback remove-link(int);
+        private property <color> ink: root.dark ? #f1f1f2 : #242426;
+        private property <color> quiet: root.dark ? #d1d1d3 : #525357;
+        private property <color> fill: root.dark ? #414143 : #e8e8ea;
+        background: root.dark ? #1e1e1f : #f8f8f9;
+        public function submit-link() {
+            if root.add-link(link.text) { link.text = ""; }
+        }
+        VerticalLayout {
+            padding: 24px;
+            spacing: 12px;
+            Text { text: "Favorites"; color: root.ink; font-size: 24px; font-weight: 600; }
+            HorizontalLayout {
+                spacing: 8px;
+                link := LineEdit {
+                    placeholder-text: "Website address";
+                    horizontal-stretch: 1;
+                    accepted => { root.submit-link(); }
+                }
+                Button { text: "Add link"; clicked => { root.submit-link(); } }
+            }
+            if root.message != "": Text { text: root.message; color: root.quiet; wrap: word-wrap; }
+            if root.favorites.length == 0: Text {
+                text: "Save a page with the star beside the address bar, or add a link above.";
+                color: root.quiet;
+                wrap: word-wrap;
+                vertical-stretch: 1;
+            }
+            if root.favorites.length > 0: ScrollView {
+                vertical-stretch: 1;
+                horizontal-scrollbar-policy: always-off;
+                VerticalLayout {
+                    spacing: 6px;
+                    for favorite[index] in root.favorites: HorizontalLayout {
+                        spacing: 8px;
+                        ChromeButton {
+                            label: favorite;
+                            min-width: 0px;
+                            left-label: true;
+                            ink: root.ink;
+                            fill: root.fill;
+                            horizontal-stretch: 1;
+                            clicked => { root.open-link(index); }
+                        }
+                        Button { text: "Remove"; clicked => { root.remove-link(index); } }
+                    }
+                }
+            }
+        }
+    }
+
     export component Preview inherits Window {
         in-out property <int> appearance;
         in property <bool> system-dark;
@@ -149,7 +211,7 @@ slint::slint! {
         function update-widget-theme() {
             Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light;
         }
-        changed dark => { root.update-widget-theme(); }
+        changed dark => { root.update-widget-theme(); root.update-favorites-theme(); }
         background: root.chrome;
         default-font-size: 13px;
         title: root.loading ? "ROUTE Browser — Loading…" : (root.private-window ? "ROUTE Browser — Private" : "ROUTE Browser");
@@ -253,12 +315,12 @@ slint::slint! {
         in property <bool> loading: true;
         in property <[string]> tab-labels;
         in property <int> browser-page;
-        in property <[string]> favorites;
-        in property <string> favorites-message;
+        in property <int> search-engine;
+        callback set-search-engine(int);
         callback open-browser-page(int);
         callback add-favorite();
-        callback remove-favorite(int);
-        callback open-favorite(int);
+        callback open-favorites();
+        callback update-favorites-theme();
         in property <int> active-tab;
         out property <bool> page-focused: page-focus-scope.has-focus;
         out property <length> new-tab-center-x: new-tab-button.x + new-tab-button.width / 2;
@@ -535,9 +597,10 @@ slint::slint! {
                     }
                     ChromeButton {
                         label: "Favorites";
+                        enabled: !root.private-window;
                         ink: root.ink;
                         fill: root.selected;
-                        clicked => { root.chrome-menu-open = false; root.open-browser-page(2); }
+                        clicked => { root.chrome-menu-open = false; root.open-favorites(); }
                     }
                     ChromeButton {
                         label: "Privacy";
@@ -959,12 +1022,12 @@ slint::slint! {
                                 padding: 28px;
                                 spacing: 12px;
                                 Text {
-                                    text: root.browser-page == 1 ? "Settings" : "Favorites";
+                                    text: "Settings";
                                     color: root.ink;
                                     font-size: 24px;
                                     font-weight: 600;
                                 }
-                                if root.browser-page == 1: HorizontalLayout {
+                                HorizontalLayout {
                                     spacing: 12px;
                                     Text { text: "Appearance"; color: root.ink; vertical-alignment: center; horizontal-stretch: 1; }
                                     ComboBox {
@@ -973,7 +1036,7 @@ slint::slint! {
                                         selected(_) => { root.choose-appearance(self.current-index); }
                                     }
                                 }
-                                if root.browser-page == 1: HorizontalLayout {
+                                HorizontalLayout {
                                     spacing: 8px;
                                     Button {
                                         text: "Privacy Center";
@@ -984,32 +1047,20 @@ slint::slint! {
                                         clicked => { root.downloads-open = !root.downloads-open; root.inspector-open = false; root.privacy-open = false; }
                                     }
                                 }
-                                if root.browser-page == 2 && root.favorites.length == 0: Text {
-                                    text: root.private-window ? "Favorites are unavailable in private windows." : "Use the star beside the address bar to save a page.";
-                                    color: root.quiet;
-                                    wrap: word-wrap;
-                                }
-                                if root.browser-page == 2: Text {
-                                    visible: root.favorites-message != "";
-                                    text: root.favorites-message;
-                                    color: root.quiet;
-                                    wrap: word-wrap;
-                                }
-                                if root.browser-page == 2: VerticalLayout {
-                                    spacing: 6px;
-                                    for favorite[index] in root.favorites: HorizontalLayout {
-                                        spacing: 8px;
-                                        ChromeButton {
-                                            label: favorite;
-                                            min-width: 0px;
-                                            left-label: true;
-                                            ink: root.ink;
-                                            fill: root.selected;
-                                            horizontal-stretch: 1;
-                                            clicked => { root.open-favorite(index); }
-                                        }
-                                        Button { text: "Remove"; clicked => { root.remove-favorite(index); } }
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    Text { text: "Address bar search"; color: root.ink; vertical-alignment: center; horizontal-stretch: 1; }
+                                    ComboBox {
+                                        model: ["DuckDuckGo", "Google", "Bing"];
+                                        current-index: root.search-engine;
+                                        selected(_) => { root.set-search-engine(self.current-index); }
                                     }
+                                }
+                                CheckBox {
+                                    text: "Restore tabs on startup";
+                                    enabled: root.persistent-profile;
+                                    checked: root.restore-tabs;
+                                    toggled => { root.set-restore-tabs(self.checked); }
                                 }
                             }
                         }
@@ -1234,7 +1285,6 @@ fn update_tab_strip(preview: &Preview, tabs: &Tabs) {
         .map(|view| {
             match tabs.internal.get(&view.id()) {
                 Some(1) => return "Settings".into(),
-                Some(2) => return "Favorites".into(),
                 _ => {}
             }
             let url = view.url();
@@ -2748,7 +2798,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let Some(window) = new_tab_window.upgrade() else {
             return;
         };
-        if !matches!(page, 0..=2) {
+        if !matches!(page, 0..=1) {
             return;
         }
         let existing = {
@@ -2784,7 +2834,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    favorites::connect(&preview, &tabs, profile_directory.clone());
+    favorites::connect(&preview, &tabs, profile_directory.clone())?;
 
     let select_tabs = tabs.clone();
     let select_ready = ready.clone();
@@ -2859,13 +2909,47 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         show_active(&window, &close_tabs, &close_ready, Some(removed));
     });
 
+    let search_setting = profile_directory
+        .as_ref()
+        .map(|directory| directory.join("route-search-engine"));
+    let saved_search_engine = search_setting
+        .as_ref()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|value| {
+            address::SEARCH_ENGINES
+                .iter()
+                .position(|(name, _, _)| *name == value.trim())
+        })
+        .unwrap_or_default();
+    preview.set_search_engine(saved_search_engine as i32);
+    let search_window = preview.as_weak();
+    preview.on_set_search_engine(move |index| {
+        let Some(window) = search_window.upgrade() else {
+            return;
+        };
+        let Some((name, _, _)) = address::SEARCH_ENGINES.get(index as usize) else {
+            return;
+        };
+        if let Some(path) = &search_setting {
+            if let Err(error) = vault::replace_record(path, name.as_bytes()) {
+                window
+                    .set_navigation_error(format!("Could not save search engine: {error}").into());
+                return;
+            }
+        }
+        window.set_search_engine(index);
+        window.set_navigation_error("".into());
+    });
+
     let navigation_tabs = tabs.clone();
     let navigation_window = preview.as_weak();
     preview.on_navigate(move |address| {
         let Some(window) = navigation_window.upgrade() else {
             return;
         };
-        let Some(url) = address::address_or_search(address.as_str()) else {
+        let Some(url) =
+            address::address_or_search(address.as_str(), window.get_search_engine() as usize)
+        else {
             window.set_navigation_error("Enter an HTTP(S) address or a search query.".into());
             return;
         };
@@ -3406,11 +3490,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     preview.invoke_open_browser_page(1);
                     assert_eq!(preview.get_browser_page(), 1);
-                    preview.invoke_open_browser_page(2);
-                    assert_eq!(preview.get_browser_page(), 2);
                     preview.invoke_open_browser_page(1);
                     assert_eq!(preview.get_browser_page(), 1);
-                    assert_eq!(tabs.borrow().views.len(), 3);
+                    assert_eq!(tabs.borrow().views.len(), 2);
                     preview.invoke_select_tab(0);
                     assert_eq!(preview.get_browser_page(), 0);
                     SmokeStep::Complete
@@ -3652,4 +3734,3 @@ mod tests {
         assert!(viewport(0., 360., 1.).is_none());
     }
 }
-
