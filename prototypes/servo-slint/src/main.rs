@@ -1001,6 +1001,7 @@ slint::slint! {
                                         spacing: 8px;
                                         ChromeButton {
                                             label: favorite;
+                                            min-width: 0px;
                                             left-label: true;
                                             ink: root.ink;
                                             fill: root.selected;
