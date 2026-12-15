@@ -3093,10 +3093,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let Some(preview) = window.upgrade() else {
             return;
         };
-        if page_benchmark && Instant::now() >= deadline {
-            let _ = slint::quit_event_loop();
-            return;
-        }
         if smoke && Instant::now() >= deadline {
             eprintln!(
                 "Inspector rows: {:?}",
@@ -3242,21 +3238,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             benchmark_load.get_or_insert_with(|| startup.elapsed());
         }
         if page_benchmark {
-            if let (Some(first_frame), Some(load_complete)) =
-                (benchmark_first_frame, benchmark_load)
-            {
-                if startup.elapsed() >= load_complete + Duration::from_secs(3) {
-                    eprintln!(
-                        "ROUTE_PAGE_BENCH shell_ms={} engine_ms={} first_frame_ms={} load_complete_ms={}",
-                        shell_ready.as_millis(),
-                        engine_ready.as_millis(),
-                        first_frame.as_millis(),
-                        load_complete.as_millis(),
-                    );
-                    benchmark_complete.set(true);
-                    let _ = slint::quit_event_loop();
-                    return;
-                }
+            let elapsed = startup.elapsed();
+            let complete = benchmark_first_frame.is_some()
+                && benchmark_load.is_some_and(|load| elapsed >= load + Duration::from_secs(3));
+            if complete || Instant::now() >= deadline {
+                eprintln!(
+                    "ROUTE_PAGE_BENCH shell_ms={} engine_ms={} first_frame_ms={} load_complete_ms={} completed={}",
+                    shell_ready.as_millis(),
+                    engine_ready.as_millis(),
+                    benchmark_first_frame.map_or(-1, |time| time.as_millis() as i128),
+                    benchmark_load.map_or(-1, |time| time.as_millis() as i128),
+                    u8::from(complete),
+                );
+                benchmark_complete.set(complete);
+                let _ = slint::quit_event_loop();
+                return;
             }
         }
         let Some((size, _)) = viewport else { return };

@@ -148,7 +148,7 @@ jobs:
               >"route-site-benchmarks/$site.json" 2>"route-site-benchmarks/$site.stderr" || status=$?
             echo "$status" > "route-site-benchmarks/$site.exit"
             echo "Benchmark $site exited with $status"
-            if [ "$status" = 0 ]; then
+            if [ -s "route-site-benchmarks/$site.json" ]; then
               cat "route-site-benchmarks/$site.json"
             fi
           done

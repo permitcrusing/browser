@@ -56,14 +56,14 @@ def sample(browser, url, directory):
                 time.sleep(0.1)
             stderr.seek(0)
             report = stderr.read()
-            if process.returncode:
-                raise RuntimeError(f"Browser benchmark exited with {process.returncode}\n{report}")
+            exit_code = process.returncode
     line = re.search(r"^ROUTE_PAGE_BENCH (.+)$", report, re.MULTILINE)
     if not line:
-        raise RuntimeError("Browser did not report page timings")
-    metrics = dict(re.findall(r"(\w+)=(\d+)", line[1]))
+        raise RuntimeError(f"Browser did not report page timings (exit {exit_code})\n{report}")
+    metrics = dict(re.findall(r"(\w+)=(-?\d+)", line[1]))
     return dict(
-        timings_ms={name: int(value) for name, value in metrics.items()},
+        completed=metrics.pop("completed") == "1" and exit_code == 0,
+        timings_ms={name: int(value) if int(value) >= 0 else None for name, value in metrics.items()},
         peak_working_set_bytes=peak or None,
         frame_timings=timings.read_text(encoding="utf-8").splitlines(),
     )
@@ -77,6 +77,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="route-page-bench-") as directory:
         result = sample(args.browser.resolve(strict=True), args.url, Path(directory))
     print(json.dumps(result, indent=2))
+    if not result["completed"]:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

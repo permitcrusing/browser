@@ -300,7 +300,7 @@ def main(exe, openssl):
             check(origin.requests == [("/http", "")], "Servo completed HTTP navigation without a polling timer")
             with tempfile.TemporaryDirectory(prefix="route-bench-check-") as bench:
                 metrics = sample(exe, http_url + "/http", Path(bench))
-            check(metrics["timings_ms"]["load_complete_ms"] > 0
+            check(metrics["completed"] and metrics["timings_ms"]["load_complete_ms"] > 0
                   and metrics["peak_working_set_bytes"] > 0 and metrics["frame_timings"],
                   "Page benchmark recorded load time, memory and frame timings")
             browser(exe, http_url + "/inspector-redirect", work, event_driven=True)
