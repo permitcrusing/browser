@@ -7,7 +7,7 @@ edition = "2024"
 media = ["servo/media-gstreamer"]
 
 [dependencies]
-servo = { version = "=0.8.0", default-features = false, features = ["baked-in-resources", "js_jit"] }
+servo = { version = "=0.8.0", default-features = false, features = ["baked-in-resources", "js_jit", "multiprocess"] }
 slint = { version = "=1.16.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "unstable-winit-030"] }
 dpi = "0.1"
 url = "2"

@@ -195,3 +195,14 @@ includes the first rendered frame, Servo's load-complete event, a three-second
 observation window, peak browser working set and per-stage frame timings.
 Load completion measures the browser event. Page functionality and media
 playback require separate checks.
+
+### Separate content processes
+
+Pass `--multiprocess` before other arguments to run Servo content in separate
+processes. It is an opt-in process boundary and does not apply an operating
+system sandbox. On Linux x64, `--sandboxed-content` requests Servo's native
+sandbox as well. The sandboxed mode rejects unsupported platforms.
+
+```powershell
+.\route-servo-slint-spike.exe --multiprocess --profile personal
+```

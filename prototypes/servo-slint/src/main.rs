@@ -2351,6 +2351,14 @@ const SMOKE_ADDRESS: &str = "https://route.invalid/smoke";
 const START_PAGE: &str = "data:text/html,<body%20style='background:navy;color:white'><h1>Servo%20rendered%20this%20page</h1></body>";
 
 fn main() {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("--content-process") {
+        match (args.next(), args.next()) {
+            (Some(token), None) => servo::run_content_process(token),
+            _ => std::process::exit(2),
+        }
+        return;
+    }
     if let Err(error) = run() {
         eprintln!("ROUTE Browser: {error}");
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
@@ -2370,8 +2378,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .map(|_| Rc::new(RefCell::new(performance::Report::default())));
     let pump_performance = performance.clone();
     let mut args = std::env::args().skip(1);
-    let argument = args.next();
+    let first = args.next();
+    let sandboxed = first.as_deref() == Some("--sandboxed-content");
+    let multiprocess = sandboxed || first.as_deref() == Some("--multiprocess");
+    let argument = if multiprocess { args.next() } else { first };
     let mut opts = servo::Opts::default();
+    if sandboxed && !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return Err(io::Error::other("Sandboxed content is available only on Linux x64").into());
+    }
+    opts.multiprocess = multiprocess;
+    opts.sandbox = sandboxed;
     let mut prefs = servo::Preferences::default();
     let mut network_smoke = None;
     let profile_name = match argument.as_deref() {

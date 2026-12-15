@@ -237,7 +237,7 @@ def certificates(work, openssl):
     )
 
 
-def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False, session=None, clear_cookies=False, private=False, download=False, cancel_download=False, close_download=False, appearance=None, event_driven=False, clear_site=False, download_status=None, permission=False):
+def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False, session=None, clear_cookies=False, private=False, download=False, cancel_download=False, close_download=False, appearance=None, event_driven=False, clear_site=False, download_status=None, permission=False, content_mode=None):
     env = os.environ.copy()
     for key in ("ROUTE_SMOKE_CA", "ROUTE_SMOKE_PROXY", "ROUTE_SMOKE_PROFILE", "ROUTE_SMOKE_SESSION", "ROUTE_SMOKE_CLEAR_COOKIES", "ROUTE_SMOKE_PRIVATE", "ROUTE_SMOKE_DOWNLOAD", "ROUTE_SMOKE_APPEARANCE", "ROUTE_SMOKE_EVENT_DRIVEN", "ROUTE_SMOKE_CLEAR_SITE", "ROUTE_SMOKE_DOWNLOAD_STATUS", "ROUTE_SMOKE_PERMISSION"):
         env.pop(key, None)
@@ -279,7 +279,8 @@ def browser(exe, url, work, *, ca=None, proxy=None, profile=None, fail=False, se
         env["ROUTE_SMOKE_PERMISSION"] = "1"
 
     mode = "--smoke-network-failure" if fail else "--smoke-network"
-    subprocess.run([exe, mode, url], env=env, check=True, timeout=45)
+    args = [exe, mode, url] if content_mode is None else [exe, content_mode, mode, url]
+    subprocess.run(args, env=env, check=True, timeout=45)
 
 
 def check(condition, message):
@@ -298,6 +299,10 @@ def main(exe, openssl):
             http_url = f"http://127.0.0.1:{origin.server_port}"
             browser(exe, http_url + "/http", work, event_driven=True)
             check(origin.requests == [("/http", "")], "Servo completed HTTP navigation without a polling timer")
+            browser(exe, http_url + "/http", work, event_driven=True, content_mode="--multiprocess")
+            check(origin.requests[-2:] == [("/http", ""), ("/http", "")],
+                  "Servo multiprocess content loaded a real HTTP page")
+
             with tempfile.TemporaryDirectory(prefix="route-bench-check-") as bench:
                 metrics = sample(exe, http_url + "/http", Path(bench))
             check(metrics["completed"] and metrics["timings_ms"]["load_complete_ms"] > 0
