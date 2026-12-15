@@ -6,6 +6,7 @@ mod autofill;
 #[cfg(windows)]
 mod cookies_vault;
 mod downloads;
+mod favorites;
 mod ime;
 mod network_journal;
 mod network_smoke;
@@ -251,6 +252,13 @@ slint::slint! {
         changed inspector-open => { root.refresh-inspector(); }
         in property <bool> loading: true;
         in property <[string]> tab-labels;
+        in property <int> browser-page;
+        in property <[string]> favorites;
+        in property <string> favorites-message;
+        callback open-browser-page(int);
+        callback add-favorite();
+        callback remove-favorite(int);
+        callback open-favorite(int);
         in property <int> active-tab;
         out property <bool> page-focused: page-focus-scope.has-focus;
         out property <length> new-tab-center-x: new-tab-button.x + new-tab-button.width / 2;
@@ -506,11 +514,31 @@ slint::slint! {
                             accepted => { root.navigate(self.text); }
                         }
                     }
+                    ChromeButton {
+                        label: "☆";
+                        accessible-label: "Save current page to favorites";
+                        enabled: root.browser-page == 0 && !root.new-tab-page && !root.private-window;
+                        ink: root.ink;
+                        fill: root.selected;
+                        clicked => { root.add-favorite(); }
+                    }
                 }
                 if root.chrome-menu-open: HorizontalLayout {
                     padding: 8px;
                     spacing: 6px;
                     Rectangle { horizontal-stretch: 1; }
+                    ChromeButton {
+                        label: "Settings";
+                        ink: root.ink;
+                        fill: root.selected;
+                        clicked => { root.chrome-menu-open = false; root.open-browser-page(1); }
+                    }
+                    ChromeButton {
+                        label: "Favorites";
+                        ink: root.ink;
+                        fill: root.selected;
+                        clicked => { root.chrome-menu-open = false; root.open-browser-page(2); }
+                    }
                     ChromeButton {
                         label: "Privacy";
                         ink: root.ink;
@@ -530,12 +558,6 @@ slint::slint! {
                             root.downloads-open = !root.downloads-open;
                             if root.downloads-open { root.privacy-open = false; root.inspector-open = false; }
                         }
-                    }
-                    ComboBox {
-                        width: 103px;
-                        model: ["System", "Light", "Dark"];
-                        current-index: root.appearance;
-                        selected(_) => { root.choose-appearance(self.current-index); }
                     }
                 }
                 if root.navigation-error != "": Text {
@@ -922,8 +944,77 @@ slint::slint! {
                             }
                         }
                     }
+                    if root.browser-page > 0: Rectangle {
+                        width: parent.width;
+                        height: parent.height;
+                        background: root.start-fill;
+                        z: 3;
+                        TouchArea { }
+                        ScrollView {
+                            width: min(parent.width, 720px);
+                            height: parent.height;
+                            x: (parent.width - self.width) / 2;
+                            horizontal-scrollbar-policy: always-off;
+                            VerticalLayout {
+                                padding: 28px;
+                                spacing: 12px;
+                                Text {
+                                    text: root.browser-page == 1 ? "Settings" : "Favorites";
+                                    color: root.ink;
+                                    font-size: 24px;
+                                    font-weight: 600;
+                                }
+                                if root.browser-page == 1: HorizontalLayout {
+                                    spacing: 12px;
+                                    Text { text: "Appearance"; color: root.ink; vertical-alignment: center; horizontal-stretch: 1; }
+                                    ComboBox {
+                                        model: ["System", "Light", "Dark"];
+                                        current-index: root.appearance;
+                                        selected(_) => { root.choose-appearance(self.current-index); }
+                                    }
+                                }
+                                if root.browser-page == 1: HorizontalLayout {
+                                    spacing: 8px;
+                                    Button {
+                                        text: "Privacy Center";
+                                        clicked => { root.privacy-open = !root.privacy-open; root.inspector-open = false; root.downloads-open = false; }
+                                    }
+                                    Button {
+                                        text: "Downloads";
+                                        clicked => { root.downloads-open = !root.downloads-open; root.inspector-open = false; root.privacy-open = false; }
+                                    }
+                                }
+                                if root.browser-page == 2 && root.favorites.length == 0: Text {
+                                    text: root.private-window ? "Favorites are unavailable in private windows." : "Use the star beside the address bar to save a page.";
+                                    color: root.quiet;
+                                    wrap: word-wrap;
+                                }
+                                if root.browser-page == 2: Text {
+                                    visible: root.favorites-message != "";
+                                    text: root.favorites-message;
+                                    color: root.quiet;
+                                    wrap: word-wrap;
+                                }
+                                if root.browser-page == 2: VerticalLayout {
+                                    spacing: 6px;
+                                    for favorite[index] in root.favorites: HorizontalLayout {
+                                        spacing: 8px;
+                                        ChromeButton {
+                                            label: favorite;
+                                            left-label: true;
+                                            ink: root.ink;
+                                            fill: root.selected;
+                                            horizontal-stretch: 1;
+                                            clicked => { root.open-favorite(index); }
+                                        }
+                                        Button { text: "Remove"; clicked => { root.remove-favorite(index); } }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Rectangle {
-                        visible: root.new-tab-page;
+                        visible: root.new-tab-page && root.browser-page == 0;
                         width: parent.width;
                         height: parent.height;
                         background: root.start-fill;
@@ -1123,6 +1214,7 @@ impl EventLoopWaker for ServoWake {
 #[derive(Default)]
 struct Tabs {
     views: Vec<WebView>,
+    internal: HashMap<WebViewId, i32>,
     active: usize,
 }
 
@@ -1139,6 +1231,11 @@ fn update_tab_strip(preview: &Preview, tabs: &Tabs) {
         .views
         .iter()
         .map(|view| {
+            match tabs.internal.get(&view.id()) {
+                Some(1) => return "Settings".into(),
+                Some(2) => return "Favorites".into(),
+                _ => {}
+            }
             let url = view.url();
             url.as_ref().and_then(url::Url::host_str).map_or_else(
                 || "New tab".into(),
@@ -1193,6 +1290,7 @@ fn show_active(
         return;
     };
     ready.active.set(Some(next.id()));
+    preview.set_browser_page(tabs.borrow().internal.get(&next.id()).copied().unwrap_or(0));
     if let Some(previous) = previous.filter(|view| view.id() != next.id()) {
         previous.set_focused(false);
         previous.hide();
@@ -2405,6 +2503,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     *tabs.borrow_mut() = Tabs {
         active: session.active.min(views.len() - 1),
         views,
+        internal: HashMap::new(),
     };
     show_active(&preview, &tabs, &ready, None);
     connect_page_pointer(&preview, &tabs);
@@ -2638,10 +2737,29 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let new_tab_tabs = tabs.clone();
     let new_tab_ready = ready.clone();
     let new_tab_window = preview.as_weak();
+    let add_tab_window = preview.as_weak();
     preview.on_new_tab(move || {
+        if let Some(window) = add_tab_window.upgrade() {
+            window.invoke_open_browser_page(0);
+        }
+    });
+    preview.on_open_browser_page(move |page| {
         let Some(window) = new_tab_window.upgrade() else {
             return;
         };
+        if !matches!(page, 0..=2) {
+            return;
+        }
+        let existing = {
+            let tabs = new_tab_tabs.borrow();
+            tabs.views
+                .iter()
+                .position(|view| tabs.internal.get(&view.id()) == Some(&page))
+        };
+        if let Some(index) = existing {
+            window.invoke_select_tab(index as i32);
+            return;
+        }
         let view = match build_tab(&new_tab_servo, new_tab_ready.clone(), None) {
             Ok(view) => view,
             Err(error) => {
@@ -2652,13 +2770,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let previous = {
             let mut tabs = new_tab_tabs.borrow_mut();
             let previous = tabs.active();
+            if page != 0 {
+                tabs.internal.insert(view.id(), page);
+            }
             tabs.views.push(view);
             tabs.active = tabs.views.len() - 1;
             previous
         };
         show_active(&window, &new_tab_tabs, &new_tab_ready, previous);
-        window.invoke_focus_start();
+        if page == 0 {
+            window.invoke_focus_start();
+        }
     });
+
+    favorites::connect(&preview, &tabs, profile_directory.clone());
 
     let select_tabs = tabs.clone();
     let select_ready = ready.clone();
@@ -2722,6 +2847,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             let index = tabs.active;
             let removed = tabs.views.remove(index);
+            tabs.internal.remove(&removed.id());
             tabs.active = index.min(tabs.views.len() - 1);
             removed
         };
@@ -2743,7 +2869,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             return;
         };
         window.set_navigation_error("".into());
-        if let Some(view) = navigation_tabs.borrow().active() {
+        let view = {
+            let mut tabs = navigation_tabs.borrow_mut();
+            let view = tabs.active();
+            if let Some(view) = &view {
+                if tabs.internal.remove(&view.id()).is_some() {
+                    window.set_browser_page(0);
+                    update_tab_strip(&window, &tabs);
+                }
+            }
+            view
+        };
+        if let Some(view) = view {
             view.load(url);
         }
     });
@@ -3266,6 +3403,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if preview.get_request_rows().row_count() != 0 {
                         return;
                     }
+                    preview.invoke_open_browser_page(1);
+                    assert_eq!(preview.get_browser_page(), 1);
+                    preview.invoke_open_browser_page(2);
+                    assert_eq!(preview.get_browser_page(), 2);
+                    preview.invoke_open_browser_page(1);
+                    assert_eq!(preview.get_browser_page(), 1);
+                    assert_eq!(tabs.borrow().views.len(), 3);
+                    preview.invoke_select_tab(0);
+                    assert_eq!(preview.get_browser_page(), 0);
                     SmokeStep::Complete
                 }
                 SmokeStep::Destination
@@ -3463,11 +3609,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if restore_tabs.get() {
         if let Some(directory) = profile_directory.as_deref() {
             let tabs = session_tabs.borrow();
-            session::Session::from_open_tabs(
-                tabs.views.iter().map(WebView::url).collect(),
-                tabs.active,
-            )
-            .save(directory)?;
+            let web_tabs = tabs
+                .views
+                .iter()
+                .filter(|view| !tabs.internal.contains_key(&view.id()));
+            let active_web_tab = tabs
+                .views
+                .iter()
+                .take(tabs.active)
+                .filter(|view| !tabs.internal.contains_key(&view.id()))
+                .count();
+            session::Session::from_open_tabs(web_tabs.map(WebView::url).collect(), active_web_tab)
+                .save(directory)?;
         }
     }
     if smoke && received_frame.get().is_none() {
@@ -3498,3 +3651,4 @@ mod tests {
         assert!(viewport(0., 360., 1.).is_none());
     }
 }
+
