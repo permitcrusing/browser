@@ -2379,15 +2379,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let pump_performance = performance.clone();
     let mut args = std::env::args().skip(1);
     let first = args.next();
-    let sandboxed = first.as_deref() == Some("--sandboxed-content");
-    let multiprocess = sandboxed || first.as_deref() == Some("--multiprocess");
+    let multiprocess = first.as_deref() == Some("--multiprocess");
     let argument = if multiprocess { args.next() } else { first };
     let mut opts = servo::Opts::default();
-    if sandboxed && !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        return Err(io::Error::other("Sandboxed content is available only on Linux x64").into());
-    }
     opts.multiprocess = multiprocess;
-    opts.sandbox = sandboxed;
     let mut prefs = servo::Preferences::default();
     let mut network_smoke = None;
     let profile_name = match argument.as_deref() {

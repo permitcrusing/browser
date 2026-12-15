@@ -199,9 +199,8 @@ playback require separate checks.
 ### Separate content processes
 
 Pass `--multiprocess` before other arguments to run Servo content in separate
-processes. It is an opt-in process boundary and does not apply an operating
-system sandbox. On Linux x64, `--sandboxed-content` requests Servo's native
-sandbox as well. The sandboxed mode rejects unsupported platforms.
+processes. This mode does not apply an operating-system sandbox. The native
+Servo sandbox did not finish starting in the Ubuntu integration runner.
 
 ```powershell
 .\route-servo-slint-spike.exe --multiprocess --profile personal
