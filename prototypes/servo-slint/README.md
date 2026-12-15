@@ -198,8 +198,12 @@ playback require separate checks.
 ### Separate content processes
 
 Pass `--multiprocess` before other arguments to run Servo content in separate
-processes. This mode does not apply an operating-system sandbox. The native
-Servo sandbox did not finish starting in the Ubuntu integration runner.
+processes. On Linux, pass `--sandboxed-content` to wrap each content process
+in bubblewrap. Install `/usr/bin/bwrap` and enable unprivileged user namespaces.
+The content process receives read-only system resources and the Servo bootstrap
+socket. Its network, PID, IPC and mount namespaces are separate from the
+browser process. The browser's network process continues to handle page loads.
+The Windows multiprocess mode does not provide an operating-system sandbox.
 
 ```powershell
 .\route-servo-slint-spike.exe --multiprocess --profile personal

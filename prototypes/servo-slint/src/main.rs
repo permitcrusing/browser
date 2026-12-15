@@ -3,6 +3,8 @@
 mod adblocker;
 mod address;
 mod autofill;
+#[cfg(target_os = "linux")]
+mod content_sandbox;
 #[cfg(windows)]
 mod cookies_vault;
 mod downloads;
@@ -2353,12 +2355,33 @@ const SMOKE_ADDRESS: &str = "https://route.invalid/smoke";
 const START_PAGE: &str = "data:text/html,<body%20style='background:navy;color:white'><h1>Servo%20rendered%20this%20page</h1></body>";
 
 fn main() {
-    let mut args = std::env::args().skip(1);
-    if args.next().as_deref() == Some("--content-process") {
-        match (args.next(), args.next()) {
-            (Some(token), None) => servo::run_content_process(token),
-            _ => std::process::exit(2),
+    let mut args = std::env::args_os().skip(1);
+    let first = args.next();
+    #[cfg(target_os = "linux")]
+    match first.as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("--sandboxed-content") => {
+            eprintln!("ROUTE Browser: {}", content_sandbox::launch_parent(args));
+            std::process::exit(1);
         }
+        Some("--sandboxed-servo-child") if args.next().is_none() => {
+            content_sandbox::run_child();
+            return;
+        }
+        _ => {}
+    }
+    if first.as_deref() == Some(std::ffi::OsStr::new("--content-process")) {
+        let (Some(token), None) = (
+            args.next().and_then(|token| token.into_string().ok()),
+            args.next(),
+        ) else {
+            std::process::exit(2);
+        };
+        #[cfg(target_os = "linux")]
+        if content_sandbox::enabled() {
+            eprintln!("ROUTE Browser: {}", content_sandbox::launch_child(&token));
+            std::process::exit(1);
+        }
+        servo::run_content_process(token);
         return;
     }
     if let Err(error) = run() {

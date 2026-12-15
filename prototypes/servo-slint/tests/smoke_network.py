@@ -302,6 +302,9 @@ def main(exe, openssl):
             browser(exe, http_url + "/http", work, event_driven=True, content_mode="--multiprocess")
             check(origin.requests[-2:] == [("/http", ""), ("/http", "")],
                   "Servo multiprocess content loaded a real HTTP page")
+            browser(exe, http_url + "/http", work, event_driven=True, content_mode="--sandboxed-content")
+            check(origin.requests[-2:] == [("/http", ""), ("/http", "")],
+                  "Servo can render an HTTP page with sandboxed content processes")
 
             with tempfile.TemporaryDirectory(prefix="route-bench-check-") as bench:
                 metrics = sample(exe, http_url + "/http", Path(bench))
