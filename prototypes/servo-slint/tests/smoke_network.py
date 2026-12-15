@@ -14,6 +14,8 @@ import tempfile
 import threading
 from urllib.parse import urlsplit
 
+from benchmark_page import sample
+
 
 GREEN = b"<!doctype html><body style='background:green'>Network test</body>"
 DOWNLOAD_CONTENT = b"ROUTE download test"
@@ -296,6 +298,11 @@ def main(exe, openssl):
             http_url = f"http://127.0.0.1:{origin.server_port}"
             browser(exe, http_url + "/http", work, event_driven=True)
             check(origin.requests == [("/http", "")], "Servo completed HTTP navigation without a polling timer")
+            with tempfile.TemporaryDirectory(prefix="route-bench-check-") as bench:
+                metrics = sample(exe, http_url + "/http", Path(bench))
+            check(metrics["timings_ms"]["load_complete_ms"] > 0
+                  and metrics["peak_working_set_bytes"] > 0 and metrics["frame_timings"],
+                  "Page benchmark recorded load time, memory and frame timings")
             browser(exe, http_url + "/inspector-redirect", work, event_driven=True)
             check(origin.requests[-4:] == [
                 ("/inspector-redirect", ""), ("/inspector", ""),

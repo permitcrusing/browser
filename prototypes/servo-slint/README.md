@@ -180,3 +180,18 @@ filesystem access or host-side Unix services. The host relay resolves the
 proxy hostname, so use a numeric address when proxy DNS lookups must also be
 avoided. Windows and macOS refuse to open a profile marked for OS isolation
 until their platform enforcement is implemented.
+
+### Page performance benchmark
+
+On Windows or Linux, run the benchmark with the build you want to measure.
+
+```powershell
+python prototypes/servo-slint/tests/benchmark_page.py ./route-servo-slint-spike.exe https://www.youtube.com/
+python prototypes/servo-slint/tests/benchmark_page.py ./route-servo-slint-spike.exe https://github.com/
+```
+
+Each run opens a fresh browser process with temporary storage. The report
+includes the first rendered frame, Servo's load-complete event, a three-second
+observation window, peak browser working set and per-stage frame timings.
+Load completion measures the browser event. Page functionality and media
+playback require separate checks.

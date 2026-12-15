@@ -128,3 +128,31 @@ jobs:
           name: ROUTE-Appearance
           path: route-appearance.png
           if-no-files-found: error
+
+      - name: Measure representative websites
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          mkdir -p route-site-benchmarks
+          browser=servo-target/debug/route-servo-slint-spike
+          benchmark=prototypes/servo-slint/tests/benchmark_page.py
+          for site in youtube github; do
+            case "$site" in
+              youtube) url=https://www.youtube.com/ ;;
+              github) url=https://github.com/ ;;
+            esac
+            status=0
+            xvfb-run -a python "$benchmark" "$browser" "$url" \
+              >"route-site-benchmarks/$site.json" 2>"route-site-benchmarks/$site.stderr" || status=$?
+            echo "$status" > "route-site-benchmarks/$site.exit"
+          done
+          test "$(cat route-site-benchmarks/youtube.exit)" = 0
+          test "$(cat route-site-benchmarks/github.exit)" = 0
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux' && !cancelled()
+        with:
+          name: ROUTE-Site-Benchmarks
+          path: route-site-benchmarks
+          if-no-files-found: ignore

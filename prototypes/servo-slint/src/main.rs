@@ -1724,7 +1724,7 @@ const MAX_SURFACE_PIXELS: f32 = 4_194_304.0;
 const RESIZE_PAGE: &str = r#"<!doctype html>
 <style>
 html { background: green }
-@media (min-width: 800px) {
+@media (min-width: 880px) {
     html { background: orange }
     html.clicked { background: purple }
 }
@@ -2394,6 +2394,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         _ => None,
     };
+    let benchmark_page = if argument.as_deref() == Some("--benchmark-page") {
+        let input = args
+            .next()
+            .ok_or_else(|| io::Error::other("--benchmark-page requires an HTTP(S) URL"))?;
+        Some(web_address(&input).ok_or_else(|| io::Error::other("Invalid benchmark URL"))?)
+    } else {
+        None
+    };
+    let page_benchmark = benchmark_page.is_some();
     if args.next().is_some() {
         return Err(io::Error::other("Unexpected extra argument").into());
     }
@@ -2409,7 +2418,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if private_window && profile_name.is_some() {
         return Err(io::Error::other("A private window cannot use a persistent profile").into());
     }
-    opts.temporary_storage = private_window;
+    opts.temporary_storage = private_window || page_benchmark;
     let profile = profile_name
         .as_deref()
         .map(profile::Profile::open)
@@ -2455,7 +2464,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             | "--smoke-network"
             | "--smoke-network-failure",
         ) => true,
-        None | Some("--profile" | "--private") => false,
+        None | Some("--profile" | "--private" | "--benchmark-page") => false,
         Some(_) => return Err(io::Error::other("Unrecognized argument").into()),
     };
     let appearance_smoke = network_smoke
@@ -2603,6 +2612,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     });
     let session = saved_session.unwrap_or_default();
     let mut initial_tabs = session.tabs;
+    if let Some(url) = benchmark_page {
+        initial_tabs = vec![Some(url)];
+    }
     if initial_tabs.is_empty() {
         initial_tabs.push(None);
     }
@@ -3068,6 +3080,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|_| std::env::var("ROUTE_SMOKE_CLEAR_SITE").ok());
     let mut smoke_step = SmokeStep::Start;
     let mut observed_frame = None;
+    let mut benchmark_first_frame = None;
+    let mut benchmark_load = None;
+    let benchmark_complete = Rc::new(Cell::new(false));
+    let benchmark_result = benchmark_complete.clone();
 
     let timer = Timer::default();
     let session_tabs = tabs.clone();
@@ -3077,6 +3093,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let Some(preview) = window.upgrade() else {
             return;
         };
+        if page_benchmark && Instant::now() >= deadline {
+            let _ = slint::quit_event_loop();
+            return;
+        }
         if smoke && Instant::now() >= deadline {
             eprintln!(
                 "Inspector rows: {:?}",
@@ -3218,6 +3238,27 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if ready.journal_dirty.get() {
             ready.refresh_inspector(&preview);
         }
+        if page_benchmark && webview.load_status() == LoadStatus::Complete {
+            benchmark_load.get_or_insert_with(|| startup.elapsed());
+        }
+        if page_benchmark {
+            if let (Some(first_frame), Some(load_complete)) =
+                (benchmark_first_frame, benchmark_load)
+            {
+                if startup.elapsed() >= load_complete + Duration::from_secs(3) {
+                    eprintln!(
+                        "ROUTE_PAGE_BENCH shell_ms={} engine_ms={} first_frame_ms={} load_complete_ms={}",
+                        shell_ready.as_millis(),
+                        engine_ready.as_millis(),
+                        first_frame.as_millis(),
+                        load_complete.as_millis(),
+                    );
+                    benchmark_complete.set(true);
+                    let _ = slint::quit_event_loop();
+                    return;
+                }
+            }
+        }
         let Some((size, _)) = viewport else { return };
         if matches!(smoke_step, SmokeStep::ClearCookies) && !preview.get_clearing_cookies() {
             let test = network_smoke.as_ref().expect("cookie clearing test");
@@ -3229,13 +3270,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if !ready.dirty.replace(false) {
             return;
         }
+        // The native chrome paints these pages. Let Servo process events above,
+        // but skip painting its hidden placeholder document.
+        if !smoke && (preview.get_new_tab_page() || preview.get_browser_page() != 0) {
+            return;
+        }
         let started = pump_performance.as_ref().map(|_| Instant::now());
         webview.paint();
         if let (Some(report), Some(started)) = (&pump_performance, started) {
             report.borrow_mut().paint.observe(started.elapsed());
-        }
-        if !smoke && preview.get_new_tab_page() {
-            return;
         }
         let bounds = DeviceIntRect::new(
             DeviceIntPoint::origin(),
@@ -3247,6 +3290,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             report.borrow_mut().readback.observe(started.elapsed());
         }
         if let Some(frame) = frame {
+            if page_benchmark {
+                benchmark_first_frame.get_or_insert_with(|| startup.elapsed());
+            }
             if report_startup && !first_frame_reported {
                 first_frame_reported = true;
                 eprintln!(
@@ -3559,7 +3605,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 SmokeStep::Destination
                     if resize_smoke
                         && address == SMOKE_ADDRESS
-                        && matches!(pixel, Some([0, 128, 0, 255] | [255, 165, 0, 255])) =>
+                        && pixel == Some([0, 128, 0, 255]) =>
                 {
                     preview
                         .window()
@@ -3567,7 +3613,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     SmokeStep::Wide
                 }
                 SmokeStep::Wide
-                    if pixel == Some([255, 165, 0, 255]) && preview.get_page_width() >= 800. =>
+                    if pixel == Some([255, 165, 0, 255]) && preview.get_page_width() >= 880. =>
                 {
                     smoke_click(
                         &preview,
@@ -3693,6 +3739,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 window.invoke_pump();
             }
         });
+    } else if page_benchmark {
+        let benchmark_window = preview.as_weak();
+        timer.start(TimerMode::Repeated, Duration::from_millis(100), move || {
+            if let Some(window) = benchmark_window.upgrade() {
+                window.invoke_request_pump();
+            }
+        });
     } else if event_driven_smoke {
         let checked = received_frame.clone();
         let watch_window = preview.as_weak();
@@ -3764,6 +3817,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             session::Session::from_open_tabs(web_tabs.map(WebView::url).collect(), active_web_tab)
                 .save(directory)?;
         }
+    }
+    if page_benchmark && !benchmark_result.get() {
+        return Err(io::Error::other("Page benchmark did not complete before timeout").into());
     }
     if smoke && received_frame.get().is_none() {
         return Err(io::Error::other("Servo did not deliver the expected HTML frame").into());
